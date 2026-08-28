@@ -1,0 +1,143 @@
+import os
+import logging
+from datetime import datetime, timezone
+from typing import Any, Dict, Generator, Optional
+from sqlalchemy import (
+    Boolean,
+    Column,
+    DateTime,
+    Double,
+    BigInteger,
+    Integer,
+    String,
+    create_engine,
+    func,
+    text,
+)
+from sqlalchemy.orm import declarative_base, sessionmaker, Session
+
+logger = logging.getLogger("fraud_api.db")
+
+Base = declarative_base()
+
+
+class ScoredTransaction(Base):
+    __tablename__ = "scored_transactions"
+
+    id = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    transaction_id = Column(String(64), nullable=False, index=True)
+    anomaly_score = Column(Double, nullable=False)
+    is_fraud_predicted = Column(Boolean, nullable=False, index=True)
+    actual_label = Column(Integer, nullable=True)
+    scored_at = Column(DateTime, nullable=False, default=lambda: datetime.now(timezone.utc), index=True)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "transaction_id": self.transaction_id,
+            "anomaly_score": self.anomaly_score,
+            "is_fraud_predicted": self.is_fraud_predicted,
+            "actual_label": self.actual_label,
+            "scored_at": self.scored_at.isoformat() if self.scored_at else None,
+        }
+
+
+def get_database_url() -> str:
+    direct_url = os.getenv("DATABASE_URL")
+    if direct_url:
+        return direct_url
+
+    host = os.getenv("MYSQL_HOST", "localhost")
+    port = os.getenv("MYSQL_PORT", "3306")
+    user = os.getenv("MYSQL_USER", "fraud_user")
+    password = os.getenv("MYSQL_PASSWORD", "fraud_password")
+    database = os.getenv("MYSQL_DATABASE", "fraud_db")
+
+    return f"mysql+pymysql://{user}:{password}@{host}:{port}/{database}?charset=utf8mb4"
+
+
+def create_db_engine(db_url: Optional[str] = None):
+    url = db_url or get_database_url()
+    if url.startswith("sqlite"):
+        return create_engine(url, connect_args={"check_same_thread": False})
+    return create_engine(
+        url,
+        pool_pre_ping=True,
+        pool_recycle=3600,
+        pool_size=10,
+        max_overflow=20,
+        connect_args={"connect_timeout": 5},
+    )
+
+
+engine = create_db_engine()
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+
+def init_db(custom_engine=None) -> bool:
+    target_engine = custom_engine or engine
+    try:
+        with target_engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+        Base.metadata.create_all(bind=target_engine)
+        logger.info("Database connected and schema initialized")
+        return True
+    except Exception as exc:
+        logger.warning("Database unavailable on startup: %s", exc)
+        return False
+
+
+def get_db() -> Generator[Session, None, None]:
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+def check_db_health(custom_engine=None) -> bool:
+    target_engine = custom_engine or engine
+    try:
+        with target_engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+        return True
+    except Exception:
+        return False
+
+
+def save_scored_transaction(
+    db: Session,
+    transaction_id: str,
+    anomaly_score: float,
+    is_fraud_predicted: bool,
+    actual_label: Optional[int] = None,
+    scored_at: Optional[datetime] = None,
+) -> ScoredTransaction:
+    record = ScoredTransaction(
+        transaction_id=transaction_id,
+        anomaly_score=anomaly_score,
+        is_fraud_predicted=is_fraud_predicted,
+        actual_label=actual_label,
+        scored_at=scored_at or datetime.now(timezone.utc),
+    )
+    db.add(record)
+    db.commit()
+    db.refresh(record)
+    return record
+
+
+def get_metrics_from_db(db: Session) -> Dict[str, Any]:
+    total_scored = db.query(func.count(ScoredTransaction.id)).scalar() or 0
+    total_flagged = (
+        db.query(func.count(ScoredTransaction.id))
+        .filter(ScoredTransaction.is_fraud_predicted.is_(True))
+        .scalar()
+        or 0
+    )
+    fraud_rate = (total_flagged / total_scored * 100.0) if total_scored > 0 else 0.0
+
+    return {
+        "total_scored": total_scored,
+        "total_flagged_fraud": total_flagged,
+        "fraud_rate_percentage": round(fraud_rate, 4),
+    }

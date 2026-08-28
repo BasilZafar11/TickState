@@ -1,0 +1,312 @@
+# Real-Time Fraud Detection API
+
+REST API and streaming pipeline that scores credit card transactions for fraud risk in real-time. Built with FastAPI, Apache Kafka (KRaft mode), Scikit-learn (Isolation Forest with a supervised RandomForest baseline), MySQL 8.0, and Docker Compose.
+
+---
+
+## Architecture
+
+```
+                                  ┌────────────────────────┐
+                                  │   creditcard.csv       │
+                                  │   (Held-Out Test Set)  │
+                                  └───────────┬────────────┘
+                                              │
+                                              ▼
+                                 ┌─────────────────────────┐
+                                 │   streaming/producer.py │
+                                 │   (Simulated Stream)    │
+                                 └────────────┬────────────┘
+                                              │
+                       Publish JSON + UUID    │   Topic: `transactions`
+                                              ▼
+                                 ┌─────────────────────────┐
+                                 │  Apache Kafka Broker    │
+                                 │  (KRaft Mode - Port 9092│
+                                 └────────────┬────────────┘
+                                              │
+                          Subscribe & Poll    │
+                                              ▼
+                                 ┌─────────────────────────┐
+                                 │  streaming/consumer.py  │
+                                 │  (With Retry & Backoff) │
+                                 └────────────┬────────────┘
+                                              │
+                  POST /score + `X-API-Key`   │
+                                              ▼
+┌─────────────────────────────────────────────────────────────────────────────────┐
+│ FastAPI Application (api/main.py - Port 8000)                                   │
+│                                                                                 │
+│  ┌───────────────────────┐   ┌────────────────────────┐   ┌───────────────────┐ │
+│  │ 1. API Key Auth       │──▶│ 2. StandardScaler      │──▶│ 3. IsolationForest│ │
+│  │    (X-API-Key Header) │   │    (Time & Amount)     │   │    Scoring Engine │ │
+│  └───────────────────────┘   └────────────────────────┘   └─────────┬─────────┘ │
+└──────────────────────────────────────────┬──────────────────────────┼───────────┘
+                                           │                          │
+                        Persist Scored Txn │                          │
+                                           ▼                          │
+                              ┌─────────────────────────┐             │
+                              │  MySQL 8.0 Database     │◀────────────┘
+                              │  (scored_transactions)  │
+                              └─────────────────────────┘
+```
+
+1. **Producer (`streaming/producer.py`):** Reads the held-out test split (last 20% of `creditcard.csv` sorted by `Time`), assigns a unique UUID `transaction_id`, and publishes to Kafka.
+2. **Kafka Broker (`apache/kafka:3.7.0`):** Runs in KRaft mode (no Zookeeper).
+3. **Consumer (`streaming/consumer.py`):** Consumes messages and sends authenticated POST requests to the FastAPI `/score` endpoint with exponential backoff on connection errors.
+4. **FastAPI (`api/main.py`):** Loads the pre-trained model bundle once at startup, applies `StandardScaler` to `Time` and `Amount`, computes the anomaly score via Isolation Forest, writes to MySQL, and returns the prediction.
+5. **Persistence (`MySQL 8.0`):** Records each transaction in `scored_transactions` for auditability and metrics reporting.
+
+---
+
+## Model Strategy & Evaluation
+
+### Why Unsupervised Isolation Forest on a Labeled Dataset?
+
+In production payment systems, fraud detection differs from standard supervised classification:
+
+1. **Adversarial Drift:** Fraud vectors shift quickly. Supervised models learn specific decision boundaries from past fraud and can miss novel, zero-day attack patterns. Isolation Forest detects anomalies based purely on statistical sparsity in the feature space without requiring prior examples of that specific fraud pattern.
+2. **Label Delay (Chargeback Window):** Confirmed fraud labels typically arrive 30 to 90 days after transaction execution due to dispute settlement windows. An unsupervised system can score incoming traffic immediately without waiting for mature labels.
+3. **Class Imbalance:** Fraud represents ~0.17% of transactions (492 out of 284,807). Unsupervised anomaly detection treats the high-volume legitimate transactions as the normal reference distribution.
+
+A supervised `RandomForestClassifier` with balanced class weights was trained on the identical split as an empirical **performance ceiling** to quantify the trade-off between operating unlabelled versus fully supervised.
+
+---
+
+### Evaluation Metrics
+
+The dataset was split chronologically by `Time` (first 80% train = 227,845 rows, last 20% test = 56,962 rows) to prevent temporal data leakage.
+
+PR-AUC (Precision-Recall AUC / Average Precision) is used as the primary metric rather than ROC-AUC because of the severe class imbalance (~0.17% fraud). On highly imbalanced data, ROC-AUC remains optimistically high even with high false-positive counts, while PR-AUC directly reflects the precision-recall trade-off on the fraud class.
+
+#### Test Set Results (56,962 Transactions)
+
+| Metric | Isolation Forest (Unsupervised) | RandomForest (Supervised Baseline) |
+|---|:---:|:---:|
+| **PR-AUC (Primary Metric)** | **0.0483** | **0.8153** |
+| **ROC-AUC** | **0.9477** | **0.9849** |
+| **Precision** | **0.0580** | **0.9818** |
+| **Recall** | **0.1733** | **0.7200** |
+| **F1 Score** | **0.0870** | **0.8308** |
+
+#### Confusion Matrices (Test Partition)
+
+**Isolation Forest (Unsupervised @ Threshold `2.0686e-17`):**
+```
+                Predicted Legit    Predicted Fraud
+Actual Legit         56,676              211         (FP = 211)
+Actual Fraud             62               13         (TP = 13, FN = 62)
+```
+
+**RandomForest (Supervised Ceiling):**
+```
+                Predicted Legit    Predicted Fraud
+Actual Legit         56,886                1         (FP = 1)
+Actual Fraud             21               54         (TP = 54, FN = 21)
+```
+
+---
+
+### Contamination Sweep
+
+The contamination hyperparameter was tuned on a validation slice to select a threshold maximizing F1 and PR-AUC:
+
+| Contamination Rate | Validation F1 | Validation PR-AUC |
+|:---:|:---:|:---:|
+| `0.0010` | 0.0000 | 0.0231 |
+| `0.0015` | 0.0000 | 0.0231 |
+| `0.0020` | 0.0000 | 0.0231 |
+| `0.0025` | 0.0000 | 0.0231 |
+| `0.0030` | 0.0093 | 0.0231 |
+| **`0.0050` (Selected)** | **0.0379** | **0.0231** |
+
+---
+
+## Project Structure
+
+```
+Fraud Detection API/
+├── api/
+│   ├── main.py              # FastAPI app endpoints and lifespan
+│   ├── schemas.py           # Pydantic request/response schemas
+│   ├── auth.py              # X-API-Key header verification
+│   ├── db.py                # SQLAlchemy models, session factory, and queries
+│   └── model_loader.py      # Model bundle loader and inference logic
+├── model/
+│   ├── isolation_forest.pkl # Pre-trained joblib bundle (model, scaler, threshold, metadata)
+│   ├── comparison_report.md # Metrics report (Isolation Forest vs. RandomForest)
+│   ├── evaluate.py          # Standalone evaluation script
+│   ├── train_colab.ipynb    # Training & hyperparameter sweep notebook
+│   └── README.md            # Model documentation
+├── streaming/
+│   ├── producer.py          # Kafka producer streaming transactions
+│   └── consumer.py          # Kafka consumer scoring transactions via HTTP
+├── db/
+│   └── schema.sql           # MySQL DDL schema
+├── data/
+│   ├── setup_data.py        # Dataset downloader / synthetic generator
+│   └── .gitkeep             # (creditcard.csv goes here)
+├── tests/
+│   └── test_api.py          # Pytest suite
+├── docker-compose.yml       # Service orchestration (API, Kafka, MySQL, Consumer, Producer)
+├── Dockerfile.api           # FastAPI container definition
+├── Dockerfile.streaming     # Streaming worker container definition
+├── requirements.txt         # Dependencies
+├── .env.example             # Configuration template
+├── .env                     # Local environment settings
+├── .gitignore
+└── README.md
+```
+
+---
+
+## Quickstart
+
+### Running with Docker Compose
+
+1. **Configure environment:**
+   ```bash
+   cp .env.example .env
+   ```
+
+2. **Start services:**
+   ```bash
+   docker compose up --build
+   ```
+
+3. **Check container logs:**
+   ```text
+   fraud-consumer | [FRAUD] id=9b1deb4d... score=0.1428 threshold=2.0686e-17 amount=$120.00 actual=1
+   fraud-consumer | [LEGIT] id=3a2c5e1f... score=-0.2551 threshold=2.0686e-17 amount=$14.50
+   ```
+
+4. **Stop services:**
+   ```bash
+   docker compose down -v
+   ```
+
+---
+
+### Running Locally
+
+1. **Virtual environment setup:**
+   ```bash
+   python -m venv .venv
+   source .venv/bin/activate  # On Windows: .venv\Scripts\Activate.ps1
+   pip install -r requirements.txt
+   ```
+
+2. **Dataset setup:**
+   Place Kaggle `creditcard.csv` in `data/` or generate synthetic benchmark data:
+   ```bash
+   python data/setup_data.py
+   ```
+
+3. **Run tests:**
+   ```bash
+   pytest tests/ -v
+   ```
+
+4. **Start API service:**
+   ```bash
+   uvicorn api.main:app --host 0.0.0.0 --port 8000 --reload
+   ```
+
+---
+
+## API Reference
+
+Interactive OpenAPI documentation is served at `http://localhost:8000/docs`.
+
+### Authentication
+Endpoints require an `X-API-Key` header matching the `API_KEY` environment variable:
+```http
+X-API-Key: fraud-secret-key-prod-2026
+```
+
+---
+
+### Endpoints
+
+#### `POST /score`
+Scores a transaction and records the output in MySQL.
+
+**Request:**
+```bash
+curl -X POST "http://localhost:8000/score" \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: fraud-secret-key-prod-2026" \
+  -d '{
+    "Time": 406.0,
+    "V1": -2.3122, "V2": 1.9519, "V3": -1.6098, "V4": 3.9979,
+    "V5": -0.5221, "V6": -1.4265, "V7": -2.5373, "V8": 1.3916,
+    "V9": -2.7700, "V10": -2.7722, "V11": 3.2020, "V12": -2.8999,
+    "V13": -0.5952, "V14": -4.2892, "V15": 0.3897, "V16": -1.1407,
+    "V17": -2.8300, "V18": -0.0168, "V19": 0.4169, "V20": 0.1269,
+    "V21": 0.5172, "V22": -0.0350, "V23": -0.4652, "V24": 0.3201,
+    "V25": 0.0445, "V26": 0.1778, "V27": 0.2611, "V28": -0.1432,
+    "Amount": 149.50,
+    "transaction_id": "c39a60e0-82f5-4d7a-b50a-b31c9a9bf918"
+  }'
+```
+
+**Response (`200 OK`):**
+```json
+{
+  "transaction_id": "c39a60e0-82f5-4d7a-b50a-b31c9a9bf918",
+  "anomaly_score": 0.1842910482,
+  "is_fraud": true,
+  "threshold_used": 2.0686238637844523e-17,
+  "scored_at": "2026-08-28T09:30:15.128456+00:00"
+}
+```
+
+#### `GET /health`
+Verifies model presence in memory and live database connectivity via `SELECT 1`.
+
+**Response (`200 OK`):**
+```json
+{
+  "status": "healthy",
+  "model_loaded": true,
+  "database": "connected",
+  "timestamp": "2026-08-28T09:30:15.128456+00:00"
+}
+```
+
+#### `GET /metrics`
+Returns aggregate counters from MySQL.
+
+**Response (`200 OK`):**
+```json
+{
+  "total_scored": 1250,
+  "total_flagged_fraud": 7,
+  "fraud_rate_percentage": 0.56,
+  "timestamp": "2026-08-28T09:30:15.128456+00:00"
+}
+```
+
+---
+
+## Standalone Streaming CLI
+
+### Producer
+```bash
+python streaming/producer.py --broker localhost:9092 --topic transactions --delay 0.5 --limit 500
+```
+
+### Consumer
+```bash
+python streaming/consumer.py --broker localhost:9092 --topic transactions --api-url http://localhost:8000
+```
+
+---
+
+## Limitations & Future Work
+
+1. **Concept & Adversarial Drift:** The model artifact is currently static in memory. In production, this requires tracking drift against delayed chargeback labels and triggering automated retraining pipelines.
+2. **Rate Limiting:** Authentication uses static API keys without rate-limiting. Production deployment would add Redis token-bucket rate-limiting (`slowapi` or API Gateway) to mitigate scraping/abuse.
+3. **Kafka Partitioning:** Uses a single partition on a single broker. Scaling out consumer throughput requires partitioning by `card_id` or `user_id` to preserve per-account transaction ordering.
+4. **Database Throughput:** MySQL row-level writes per request are simple but unsuitable for high-throughput payment volumes (>20k TPS). A production setup would use a distributed write store (Cassandra, ClickHouse, or TimescaleDB) or buffer writes asynchronously through a Kafka sink connector.
+5. **Feature Store:** Scoring uses point-in-time features without streaming aggregates (e.g. rolling transaction velocity or velocity by merchant category). Integrating Feast or Hopsworks would enable dynamic historical features.
