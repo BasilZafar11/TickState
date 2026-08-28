@@ -38,7 +38,7 @@ REST API and streaming pipeline that scores credit card transactions for fraud r
 │ FastAPI Application (api/main.py - Port 8000)                                   │
 │                                                                                 │
 │  ┌───────────────────────┐   ┌────────────────────────┐   ┌───────────────────┐ │
-│  │ 1. API Key Auth       │──▶│ 2. StandardScaler      │──▶│ 3. IsolationForest│ │
+│  │ 1. API Key Auth       │──▶│ 2. StandardScaler     │──▶│ 3. IsolationForest│ │
 │  │    (X-API-Key Header) │   │    (Time & Amount)     │   │    Scoring Engine │ │
 │  └───────────────────────┘   └────────────────────────┘   └─────────┬─────────┘ │
 └──────────────────────────────────────────┬──────────────────────────┼───────────┘
