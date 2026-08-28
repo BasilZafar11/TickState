@@ -5,6 +5,8 @@ __pycache__/
 .pytest_cache/
 .coverage
 htmlcov/
+test_fraud.db
+*.db
 
 # Virtual environments
 .venv/
