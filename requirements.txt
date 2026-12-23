@@ -6,7 +6,8 @@ pydantic-settings>=2.2.0
 httpx>=0.27.0
 
 # Machine Learning & Data Processing
-scikit-learn>=1.4.0
+# Match the version used to create model/isolation_forest.pkl.
+scikit-learn==1.6.1
 pandas>=2.2.0
 numpy>=1.26.0
 joblib>=1.4.0

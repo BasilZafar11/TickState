@@ -145,7 +145,7 @@ Fraud Detection API/
 │   └── schema.sql           # MySQL DDL schema
 ├── data/
 │   ├── setup_data.py        # Dataset downloader / synthetic generator
-│   └── .gitkeep             # (creditcard.csv goes here)
+│   └── demo_transactions.csv # Small synthetic dataset for the Compose demo
 ├── tests/
 │   └── test_api.py          # Pytest suite
 ├── docker-compose.yml       # Service orchestration (API, Kafka, MySQL, Consumer, Producer)
@@ -164,53 +164,53 @@ Fraud Detection API/
 
 ### Running with Docker Compose
 
-1. **Configure environment:**
+1. **Create `.env` from the local development template.** If you already have an `.env`, set `DATA_PATH=data/demo_transactions.csv` to run the bundled demo.
    ```bash
    cp .env.example .env
    ```
+   In PowerShell, use `Copy-Item .env.example .env`.
 
-2. **Start services:**
+2. **Build and start the stack.** The producer publishes four synthetic transactions and exits. The API, database, broker, and consumer stay up.
    ```bash
-   docker compose up --build
+   docker compose up --build -d
+   docker compose logs -f consumer
    ```
 
-3. **Check container logs:**
-   ```text
-   fraud-consumer | [FRAUD] id=9b1deb4d... score=0.1428 threshold=2.0686e-17 amount=$120.00 actual=1
-   fraud-consumer | [LEGIT] id=3a2c5e1f... score=-0.2551 threshold=2.0686e-17 amount=$14.50
-   ```
-
-4. **Stop services:**
+3. **Verify that the API stored scores.** Open [Swagger UI](http://localhost:8000/docs), or call `/metrics` with the key from `.env`.
    ```bash
-   docker compose down -v
+   curl -H "X-API-Key: fraud-secret-key-prod-2026" http://localhost:8000/metrics
    ```
+   On a fresh database, `total_scored` reaches `4` after the consumer finishes. In PowerShell, use `curl.exe`.
+
+4. **Stop services and retain the stored scores.**
+   ```bash
+   docker compose down
+   ```
+
+To stream your own CSV, place it under `data/`, set `DATA_PATH` in `.env`, and rebuild the producer. The internal Kafka address is `kafka:29092`. Host tools connect to `localhost:9092`.
 
 ---
 
 ### Running Locally
 
-1. **Virtual environment setup:**
+1. **Set up a Python 3.11 virtual environment.**
    ```bash
    python -m venv .venv
    source .venv/bin/activate  # On Windows: .venv\Scripts\Activate.ps1
    pip install -r requirements.txt
    ```
 
-2. **Dataset setup:**
-   Place Kaggle `creditcard.csv` in `data/` or generate synthetic benchmark data:
+2. **Run the tests with SQLite.**
    ```bash
-   python data/setup_data.py
+   DATABASE_URL=sqlite:// python -m pytest tests/ -v
    ```
+   In PowerShell, set `$env:DATABASE_URL = 'sqlite://'` before running `python -m pytest tests/ -v`.
 
-3. **Run tests:**
+3. **Start the API with a local SQLite database.**
    ```bash
-   pytest tests/ -v
+   DATABASE_URL=sqlite:///./fraud_local.db API_KEY=local-dev-key python -m uvicorn api.main:app --reload
    ```
-
-4. **Start API service:**
-   ```bash
-   uvicorn api.main:app --host 0.0.0.0 --port 8000 --reload
-   ```
+   In PowerShell, set `$env:DATABASE_URL = 'sqlite:///./fraud_local.db'` and `$env:API_KEY = 'local-dev-key'` before running `python -m uvicorn api.main:app --reload`.
 
 ---
 

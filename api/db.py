@@ -15,6 +15,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.orm import declarative_base, sessionmaker, Session
+from sqlalchemy.engine import URL
 
 logger = logging.getLogger("fraud_api.db")
 
@@ -53,7 +54,15 @@ def get_database_url() -> str:
     password = os.getenv("MYSQL_PASSWORD", "fraud_password")
     database = os.getenv("MYSQL_DATABASE", "fraud_db")
 
-    return f"mysql+pymysql://{user}:{password}@{host}:{port}/{database}?charset=utf8mb4"
+    return URL.create(
+        "mysql+pymysql",
+        username=user,
+        password=password,
+        host=host,
+        port=int(port),
+        database=database,
+        query={"charset": "utf8mb4"},
+    ).render_as_string(hide_password=False)
 
 
 def create_db_engine(db_url: Optional[str] = None):

@@ -19,6 +19,7 @@ env/
 
 # Large datasets and runtime databases
 data/*.csv
+!data/demo_transactions.csv
 data/*.zip
 mysql_data/
 

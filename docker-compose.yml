@@ -5,17 +5,16 @@ services:
     container_name: fraud-mysql
     restart: unless-stopped
     ports:
-      - "3306:3306"
+      - "127.0.0.1:3306:3306"
     environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-fraud_root_secret}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env}
       MYSQL_DATABASE: ${MYSQL_DATABASE:-fraud_db}
       MYSQL_USER: ${MYSQL_USER:-fraud_user}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-fraud_password}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}
     volumes:
       - mysql_data:/var/lib/mysql
-      - ./db/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_ROOT_PASSWORD:-fraud_root_secret}"]
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysql --protocol=TCP -h 127.0.0.1 -u \"$$MYSQL_USER\" \"$$MYSQL_DATABASE\" -e 'SELECT 1' >/dev/null"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -29,14 +28,15 @@ services:
     container_name: fraud-kafka
     restart: unless-stopped
     ports:
-      - "9092:9092"
+      - "127.0.0.1:9092:9092"
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENERS: HOST://0.0.0.0:9092,INTERNAL://0.0.0.0:29092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: HOST://localhost:9092,INTERNAL://kafka:29092
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,HOST:PLAINTEXT,INTERNAL:PLAINTEXT
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
@@ -45,7 +45,7 @@ services:
       KAFKA_NUM_PARTITIONS: 1
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
     healthcheck:
-      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list || exit 1"]
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --list"]
       interval: 10s
       timeout: 5s
       retries: 8
@@ -61,15 +61,15 @@ services:
     container_name: fraud-api
     restart: unless-stopped
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
-      API_KEY: ${API_KEY:-fraud-secret-key-prod-2026}
+      API_KEY: ${API_KEY:?Set API_KEY in .env}
       MYSQL_HOST: mysql
       MYSQL_PORT: 3306
       MYSQL_USER: ${MYSQL_USER:-fraud_user}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-fraud_password}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}
       MYSQL_DATABASE: ${MYSQL_DATABASE:-fraud_db}
-      MODEL_PATH: model/isolation_forest.pkl
+      MODEL_PATH: ${MODEL_PATH:-model/isolation_forest.pkl}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     depends_on:
       mysql:
@@ -93,8 +93,8 @@ services:
     command: ["python", "streaming/consumer.py"]
     environment:
       API_URL: http://api:8000
-      API_KEY: ${API_KEY:-fraud-secret-key-prod-2026}
-      KAFKA_BROKER: kafka:9092
+      API_KEY: ${API_KEY:?Set API_KEY in .env}
+      KAFKA_BROKER: kafka:29092
       KAFKA_TOPIC: ${KAFKA_TOPIC:-transactions}
       KAFKA_GROUP_ID: ${KAFKA_GROUP_ID:-fraud-scoring-group}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
@@ -112,12 +112,12 @@ services:
       context: .
       dockerfile: Dockerfile.streaming
     container_name: fraud-producer
-    command: ["python", "streaming/producer.py", "--broker", "kafka:9092", "--delay", "0.5"]
+    command: ["python", "streaming/producer.py"]
     environment:
-      KAFKA_BROKER: kafka:9092
+      KAFKA_BROKER: kafka:29092
       KAFKA_TOPIC: ${KAFKA_TOPIC:-transactions}
       STREAM_DELAY_SECONDS: ${STREAM_DELAY_SECONDS:-0.5}
-      DATA_PATH: ${DATA_PATH:-data/creditcard.csv}
+      DATA_PATH: ${DATA_PATH:-data/demo_transactions.csv}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     depends_on:
       kafka:
