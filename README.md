@@ -274,6 +274,10 @@ Verifies model presence in memory and live database connectivity via `SELECT 1`.
 }
 ```
 
+#### `GET /ready`
+
+Returns the same health payload with HTTP `200` when the model and database are available. If either dependency is unavailable, it returns `503` with `service_unavailable`. Docker Compose uses this endpoint to check whether the API can accept scoring requests. Use `/health` for the per-dependency status.
+
 #### `GET /metrics`
 Returns aggregate counters from MySQL.
 
@@ -286,6 +290,19 @@ Returns aggregate counters from MySQL.
   "timestamp": "2026-08-28T09:30:15.128456+00:00"
 }
 ```
+
+#### Error responses
+
+API responses include `X-Request-ID` and `X-Process-Time-Ms`. Errors include a stable `code`, a `message`, and the matching `request_id`. Validation errors also list the affected fields under `issues`.
+
+| Status | Code | When it applies |
+|---|---|---|
+| `401` | `unauthorized` | The API key is missing or invalid. |
+| `422` | `validation_error` | The request body or one of its fields is invalid. |
+| `500` | `internal_server_error` | An unexpected server error occurred. |
+| `503` | `service_unavailable` | A dependency required by the request is unavailable. |
+
+Scoring requires finite numeric features, nonnegative `Time` and `Amount`, and a transaction ID of 1–64 characters when supplied. The optional `actual_label` accepts `0` or `1`.
 
 ---
 

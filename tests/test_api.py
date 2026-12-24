@@ -1,9 +1,13 @@
 import os
+from uuid import UUID
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
+import api.main as api_main
 from api.main import app
 from api.db import Base, get_db
 from api.model_loader import get_model, init_model
@@ -85,6 +89,9 @@ def test_score_endpoint_unauthorized(client):
     sample_payload = {col: 0.0 for col in get_model().feature_cols}
     response = client.post("/score", json=sample_payload)
     assert response.status_code == 401
+    assert response.headers["WWW-Authenticate"] == "ApiKey"
+    assert response.json()["code"] == "unauthorized"
+    assert response.json()["request_id"] == response.headers["X-Request-ID"]
 
 
 def test_score_endpoint_invalid_key(client):
@@ -109,6 +116,8 @@ def test_score_endpoint_success(client):
         json=sample_payload,
     )
     assert response.status_code == 200
+    UUID(response.headers["X-Request-ID"])
+    assert float(response.headers["X-Process-Time-Ms"]) >= 0
     data = response.json()
     assert data["transaction_id"] == "test-uuid-9999"
     assert isinstance(data["anomaly_score"], float)
@@ -128,3 +137,56 @@ def test_metrics_endpoint(client):
     assert "total_flagged_fraud" in data
     assert "fraud_rate_percentage" in data
     assert data["total_scored"] >= 1
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("Amount", -1), ("Time", -1), ("V1", "Infinity"), ("V28", "NaN"), ("transaction_id", "x" * 65), ("actual_label", 2)],
+)
+def test_invalid_score_fields(client, field, value):
+    payload = {col: 0.0 for col in get_model().feature_cols}
+    payload[field] = value
+    response = client.post("/score", json=payload, headers={"X-API-Key": os.environ["API_KEY"]})
+
+    assert response.status_code == 422
+    body = response.json()
+    assert body["code"] == "validation_error"
+    assert body["request_id"] == response.headers["X-Request-ID"]
+    assert body["issues"][0]["location"] == ["body", field]
+    assert "input" not in body["issues"][0]
+
+
+def test_readiness_requires_database_and_model(client, monkeypatch):
+    monkeypatch.setattr(api_main, "check_db_health", lambda: True)
+    assert client.get("/ready").status_code == 200
+
+    with monkeypatch.context() as health_check:
+        health_check.setattr(api_main, "check_db_health", lambda: False)
+        response = client.get("/ready")
+        assert response.status_code == 503
+        assert response.json()["request_id"] == response.headers["X-Request-ID"]
+        assert client.get("/health").json()["status"] == "degraded"
+
+    monkeypatch.setattr(app.state, "model_bundle", None)
+    assert client.get("/ready").status_code == 503
+
+
+@pytest.mark.parametrize(
+    ("exception", "status_code", "code"),
+    [
+        (OperationalError(None, None, RuntimeError("private database error")), 503, "service_unavailable"),
+        (RuntimeError("private database error"), 500, "internal_server_error"),
+    ],
+)
+def test_score_errors_do_not_expose_internal_details(client, monkeypatch, exception, status_code, code):
+    def fail_to_save(**kwargs):
+        raise exception
+
+    monkeypatch.setattr(api_main, "save_scored_transaction", fail_to_save)
+    payload = {col: 0.0 for col in get_model().feature_cols}
+    response = client.post("/score", json=payload, headers={"X-API-Key": os.environ["API_KEY"]})
+
+    assert response.status_code == status_code
+    assert response.json()["code"] == code
+    assert response.json()["request_id"] == response.headers["X-Request-ID"]
+    assert "private database error" not in response.text

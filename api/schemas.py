@@ -1,9 +1,9 @@
 from typing import Optional
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class TransactionInput(BaseModel):
-    Time: float
+    Time: float = Field(ge=0)
     V1: float
     V2: float
     V3: float
@@ -32,11 +32,12 @@ class TransactionInput(BaseModel):
     V26: float
     V27: float
     V28: float
-    Amount: float
-    transaction_id: Optional[str] = None
-    actual_label: Optional[int] = None
+    Amount: float = Field(ge=0)
+    transaction_id: Optional[str] = Field(default=None, min_length=1, max_length=64)
+    actual_label: Optional[int] = Field(default=None, ge=0, le=1)
 
     model_config = ConfigDict(
+        allow_inf_nan=False,
         json_schema_extra={
             "example": {
                 "Time": 406.0,
@@ -61,6 +62,19 @@ class ScoringResponse(BaseModel):
     is_fraud: bool
     threshold_used: float
     scored_at: str
+
+
+class ValidationIssue(BaseModel):
+    location: list[str | int]
+    code: str
+    message: str
+
+
+class ErrorResponse(BaseModel):
+    code: str
+    message: str
+    request_id: str
+    issues: list[ValidationIssue] | None = None
 
 
 class HealthResponse(BaseModel):
