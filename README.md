@@ -219,10 +219,21 @@ To stream your own CSV, place it under `data/`, set `DATA_PATH` in `.env`, and r
 Interactive OpenAPI documentation is served at `http://localhost:8000/docs`.
 
 ### Authentication
-Endpoints require an `X-API-Key` header matching the `API_KEY` environment variable:
+`/score` and `/metrics` require an `X-API-Key` header matching the `API_KEY` environment variable:
 ```http
 X-API-Key: fraud-secret-key-prod-2026
 ```
+
+Developer accounts use a separate browser session. Account routes accept the following requests.
+
+| Method and path | Request | Response |
+|---|---|---|
+| `POST /auth/register` | JSON with `email` and `password` | `201` with the account ID and email. Passwords must be 15–128 characters. |
+| `POST /auth/login` | JSON with `email` and `password` | `200` with the account profile and an HTTP-only session cookie. |
+| `GET /auth/me` | Session cookie | `200` with the signed-in account profile, or `401` when the session is missing or expired. |
+| `POST /auth/logout` | Session cookie | `204` after revoking the session and clearing the cookie. |
+
+You can try the account flow in Swagger UI at `/docs`. Serve browser clients through the API's public origin and use HTTPS for deployed instances. The session expires after eight hours. Local HTTP sessions work on `localhost` and loopback addresses.
 
 ---
 

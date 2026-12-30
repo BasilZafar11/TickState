@@ -1,15 +1,17 @@
 import os
+from datetime import datetime
 from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
 import api.main as api_main
 from api.main import app
-from api.db import Base, get_db
+from api.accounts import SESSION_COOKIE
+from api.db import Base, DeveloperAccount, DeveloperSession, get_db
 from api.model_loader import get_model, init_model
 
 TEST_DB_FILE = "test_fraud.db"
@@ -46,6 +48,12 @@ def setup_test_environment():
 @pytest.fixture
 def client():
     with TestClient(app) as test_client:
+        yield test_client
+
+
+@pytest.fixture
+def account_client():
+    with TestClient(app, base_url="https://testserver") as test_client:
         yield test_client
 
 
@@ -190,3 +198,56 @@ def test_score_errors_do_not_expose_internal_details(client, monkeypatch, except
     assert response.json()["code"] == code
     assert response.json()["request_id"] == response.headers["X-Request-ID"]
     assert "private database error" not in response.text
+
+
+def test_account_session_lifecycle(account_client):
+    credentials = {"email": "Developer@example.com", "password": "a long test passphrase"}
+    assert account_client.get("/auth/me").status_code == 401
+
+    registered = account_client.post("/auth/register", json=credentials)
+    assert registered.status_code == 201
+    profile = registered.json()
+    assert profile.keys() == {"id", "email"}
+    assert profile["email"] == "developer@example.com"
+    assert account_client.post("/auth/register", json={**credentials, "email": profile["email"]}).status_code == 409
+
+    failed = account_client.post("/auth/login", json={**credentials, "password": "incorrect password"})
+    unknown = account_client.post("/auth/login", json={**credentials, "email": "unknown@example.com"})
+    assert failed.status_code == unknown.status_code == 401
+    assert failed.json()["message"] == unknown.json()["message"]
+
+    signed_in = account_client.post("/auth/login", json=credentials)
+    assert signed_in.status_code == 200
+    cookie = signed_in.headers["set-cookie"]
+    assert all(attribute in cookie for attribute in ("HttpOnly", "Secure", "SameSite=strict", "Max-Age=28800"))
+    assert account_client.get("/auth/me").json() == profile
+    first_token = account_client.cookies[SESSION_COOKIE]
+    with TestingSessionLocal() as db:
+        account = db.get(DeveloperAccount, profile["id"])
+        session = db.scalar(select(DeveloperSession).where(DeveloperSession.account_id == account.id))
+        assert account.password_hash.startswith("$argon2id$")
+        assert session.token_digest != first_token
+
+    assert account_client.post("/auth/login", json=credentials).status_code == 200
+    new_token = account_client.cookies[SESSION_COOKIE]
+    assert new_token != first_token
+    assert account_client.get("/auth/me", headers={"Cookie": f"{SESSION_COOKIE}={first_token}"}).status_code == 401
+
+    blocked = account_client.post("/auth/logout", headers={"Origin": "https://other.example"})
+    assert blocked.status_code == 403
+    assert account_client.get("/auth/me").status_code == 200
+
+    assert account_client.post("/auth/logout", headers={"Origin": "https://testserver"}).status_code == 204
+    assert account_client.get("/auth/me").status_code == 401
+    assert account_client.get("/auth/me", headers={"Cookie": f"{SESSION_COOKIE}={new_token}"}).status_code == 401
+
+
+def test_expired_account_session_is_rejected(account_client):
+    credentials = {"email": "expired@example.com", "password": "a long test passphrase"}
+    assert account_client.post("/auth/register", json=credentials).status_code == 201
+    profile = account_client.post("/auth/login", json=credentials).json()
+    with TestingSessionLocal() as db:
+        session = db.scalar(select(DeveloperSession).where(DeveloperSession.account_id == profile["id"]))
+        session.expires_at = datetime(2000, 1, 1)
+        db.commit()
+    assert account_client.get("/auth/me").status_code == 401

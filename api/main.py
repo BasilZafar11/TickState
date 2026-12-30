@@ -15,6 +15,7 @@ from sqlalchemy.exc import InterfaceError, OperationalError, TimeoutError as Dat
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from api.accounts import router as accounts_router
 from api.auth import verify_api_key
 from api.db import check_db_health, get_db, get_metrics_from_db, init_db, save_scored_transaction
 from api.model_loader import get_model, init_model
@@ -49,6 +50,7 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+app.include_router(accounts_router)
 
 @app.middleware("http")
 async def add_request_headers(request: Request, call_next):
@@ -68,7 +70,7 @@ async def add_request_headers(request: Request, call_next):
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
     expose_headers=["X-Request-ID", "X-Process-Time-Ms"],

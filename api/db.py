@@ -7,6 +7,7 @@ from sqlalchemy import (
     Column,
     DateTime,
     Double,
+    ForeignKey,
     BigInteger,
     Integer,
     String,
@@ -14,12 +15,29 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.orm import declarative_base, sessionmaker, Session
+from sqlalchemy.dialects.mysql import VARCHAR
 from sqlalchemy.engine import URL
+from sqlalchemy.orm import declarative_base, sessionmaker, Session
 
 logger = logging.getLogger("fraud_api.db")
 
 Base = declarative_base()
+
+
+class DeveloperAccount(Base):
+    __tablename__ = "developer_accounts"
+
+    id = Column(Integer, primary_key=True)
+    email = Column(String(254).with_variant(VARCHAR(254, collation="utf8mb4_bin"), "mysql"), nullable=False, unique=True)
+    password_hash = Column(String(255), nullable=False)
+
+
+class DeveloperSession(Base):
+    __tablename__ = "developer_sessions"
+
+    token_digest = Column(String(64), primary_key=True)
+    account_id = Column(Integer, ForeignKey("developer_accounts.id", ondelete="CASCADE"), nullable=False, index=True)
+    expires_at = Column(DateTime, nullable=False)
 
 
 class ScoredTransaction(Base):
@@ -68,10 +86,11 @@ def get_database_url() -> str:
 def create_db_engine(db_url: Optional[str] = None):
     url = db_url or get_database_url()
     if url.startswith("sqlite"):
-        return create_engine(url, connect_args={"check_same_thread": False})
+        return create_engine(url, connect_args={"check_same_thread": False}, hide_parameters=True)
     return create_engine(
         url,
         pool_pre_ping=True,
+        hide_parameters=True,
         pool_recycle=3600,
         pool_size=10,
         max_overflow=20,
