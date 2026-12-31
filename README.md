@@ -213,6 +213,20 @@ To stream your own CSV, place it under `data/`, set `DATA_PATH` in `.env`, and r
    ```
    In PowerShell, set `$env:DATABASE_URL = 'sqlite:///./fraud_local.db'` and `$env:API_KEY = 'local-dev-key'` before running `python -m uvicorn api.main:app --reload`.
 
+### Developer portal
+
+With the Compose stack running, open [the developer portal](http://localhost:8080/). Register, sign in, and open **API reference** from your workspace. The portal and its API requests share one origin so the account session cookie works in the browser.
+
+For frontend development, start the API on port `8000` and run these commands with Node.js 20.19+ on the 20.x line, or Node.js 22.12+.
+
+```bash
+cd web
+npm ci
+npm run dev
+```
+
+Open the URL Vite prints. Set `TICKSTATE_API_TARGET` before starting Vite if your API uses a different address. Run `npm run build` to generate the production files in `web/dist`.
+
 ---
 
 ## API Reference
