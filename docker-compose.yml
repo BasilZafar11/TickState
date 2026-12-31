@@ -98,6 +98,7 @@ services:
       KAFKA_BROKER: kafka:29092
       KAFKA_TOPIC: ${KAFKA_TOPIC:-transactions}
       KAFKA_GROUP_ID: ${KAFKA_GROUP_ID:-fraud-scoring-group}
+      KAFKA_DEAD_LETTER_TOPIC: ${KAFKA_DEAD_LETTER_TOPIC:-}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     depends_on:
       api:

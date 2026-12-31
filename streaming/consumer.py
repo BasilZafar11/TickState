@@ -3,27 +3,19 @@ import json
 import logging
 import os
 import signal
-import time
-from typing import Any, Dict, Optional
+from threading import Event
+
 import requests
+from kafka import KafkaConsumer, KafkaProducer, OffsetAndMetadata
 
-logging.basicConfig(
-    level=os.getenv("LOG_LEVEL", "INFO"),
-    format="%(asctime)s [%(levelname)s] [consumer] %(message)s",
-)
 logger = logging.getLogger("streaming.consumer")
-
-_RUNNING = True
-
-
-def _signal_handler(signum, frame):
-    global _RUNNING
-    logger.info("Received signal %s, shutting down consumer...", signum)
-    _RUNNING = False
+STOP_REQUESTED = Event()
+PERMANENT_EVENT_STATUSES = {400, 409, 413, 415, 422}
+RETRYABLE_STATUSES = {408, 429}
 
 
-signal.signal(signal.SIGINT, _signal_handler)
-signal.signal(signal.SIGTERM, _signal_handler)
+class InvalidEvent(Exception):
+    """The source record needs correction before it can be scored."""
 
 
 def create_kafka_consumer(
@@ -33,75 +25,108 @@ def create_kafka_consumer(
     max_retries: int = 15,
     retry_interval: float = 3.0,
 ):
-    try:
-        from kafka import KafkaConsumer  # type: ignore
-    except ImportError:
-        try:
-            from kafka_python_ng import KafkaConsumer  # type: ignore
-        except ImportError as exc:
-            logger.critical("Kafka client library not found")
-            raise exc
-
-    logger.info("Connecting to Kafka broker at %s (topic: %s)...", broker_address, topic)
     for attempt in range(1, max_retries + 1):
         try:
-            consumer = KafkaConsumer(
+            return KafkaConsumer(
                 topic,
                 bootstrap_servers=broker_address,
                 group_id=group_id,
                 auto_offset_reset="earliest",
-                enable_auto_commit=True,
-                auto_commit_interval_ms=1000,
-                value_deserializer=lambda m: json.loads(m.decode("utf-8")),
-                key_deserializer=lambda k: k.decode("utf-8") if k else None,
-                consumer_timeout_ms=2000,
+                enable_auto_commit=False,
             )
-            logger.info("Consumer connected and subscribed to '%s'", topic)
-            return consumer
         except Exception as exc:
-            logger.warning("Kafka connect attempt %d/%d failed (%s). Retrying in %.1fs...", attempt, max_retries, exc, retry_interval)
-            time.sleep(retry_interval)
-
+            logger.warning("Kafka connect attempt %d/%d failed: %s", attempt, max_retries, exc)
+            if STOP_REQUESTED.wait(retry_interval):
+                raise InterruptedError("Consumer stopped while connecting") from None
     raise ConnectionError(f"Could not connect to Kafka broker at '{broker_address}'")
 
 
+def transaction_id_from_event(raw_value: bytes | None) -> str:
+    try:
+        payload = json.loads((raw_value or b"").decode("utf-8"))
+    except (UnicodeError, ValueError, RecursionError):
+        raise InvalidEvent("invalid_json") from None
+    if not isinstance(payload, dict):
+        raise InvalidEvent("invalid_event")
+    transaction_id = payload.get("transaction_id")
+    if not isinstance(transaction_id, str) or not transaction_id.strip() or len(transaction_id) > 64:
+        raise InvalidEvent("invalid_transaction_id")
+    return transaction_id
+
+
 def score_via_api(
+    client: requests.Session,
     api_url: str,
     api_key: str,
-    transaction_payload: Dict[str, Any],
-    max_retries: int = 5,
-    backoff_factor: float = 1.5,
-) -> Optional[Dict[str, Any]]:
+    raw_value: bytes,
+    transaction_id: str,
+    max_attempts: int = 5,
+) -> dict:
     score_endpoint = f"{api_url.rstrip('/')}/score"
-    headers = {
-        "Content-Type": "application/json",
-        "X-API-Key": api_key,
-    }
+    headers = {"Content-Type": "application/json", "X-API-Key": api_key}
+    backoff = 1.0
 
-    current_delay = 1.0
-    for attempt in range(1, max_retries + 1):
+    for attempt in range(1, max_attempts + 1):
+        if STOP_REQUESTED.is_set():
+            raise InterruptedError("Consumer stopped before scoring completed")
+        delay = backoff
         try:
-            response = requests.post(
-                score_endpoint,
-                headers=headers,
-                json=transaction_payload,
-                timeout=5.0,
-            )
-            if response.status_code == 200:
-                return response.json()
-            if response.status_code in (401, 403):
-                logger.error("Authentication error (%d): %s", response.status_code, response.text)
-                return None
+            response = client.post(score_endpoint, headers=headers, data=raw_value, timeout=5, allow_redirects=False)
+        except requests.RequestException as error:
+            logger.warning("Scoring request failed on attempt %d/%d: %s", attempt, max_attempts, type(error).__name__)
+        else:
+            code = response.status_code
+            if code == 200:
+                result = response.json()
+                if not isinstance(result, dict) or result.get("transaction_id") != transaction_id:
+                    raise RuntimeError("Scoring API returned an unexpected result")
+                return result
+            if code in PERMANENT_EVENT_STATUSES:
+                raise InvalidEvent(f"scoring_http_{code}")
+            if code not in RETRYABLE_STATUSES and not 500 <= code < 600:
+                raise RuntimeError(f"Scoring API returned HTTP {code}")
+            logger.warning("Scoring API returned HTTP %d on attempt %d/%d", code, attempt, max_attempts)
+            retry_after = response.headers.get("Retry-After", "")
+            if code == 429 and retry_after.isascii() and retry_after.isdecimal():
+                delay = min(30, max(delay, float(retry_after)))
 
-            logger.warning("API returned status %d (attempt %d/%d): %s", response.status_code, attempt, max_retries, response.text)
-        except requests.exceptions.RequestException as exc:
-            logger.warning("HTTP request failed (attempt %d/%d): %s", attempt, max_retries, exc)
+        if attempt < max_attempts and STOP_REQUESTED.wait(delay):
+            raise InterruptedError("Consumer stopped during retry backoff")
+        backoff = min(30, backoff * 2)
 
-        time.sleep(current_delay)
-        current_delay *= backoff_factor
+    raise RuntimeError(f"Scoring did not succeed after {max_attempts} attempts")
 
-    logger.error("Failed to score txn %s after %d retries", transaction_payload.get("transaction_id"), max_retries)
-    return None
+
+def consume_transactions(
+    consumer: KafkaConsumer,
+    dead_letter_producer: KafkaProducer,
+    dead_letter_topic: str,
+    client: requests.Session,
+    api_url: str,
+    api_key: str,
+) -> None:
+    while not STOP_REQUESTED.is_set():
+        batch = consumer.poll(timeout_ms=1000, max_records=1)
+        for partition, records in batch.items():
+            for record in records:
+                if STOP_REQUESTED.is_set():
+                    return
+                try:
+                    transaction_id = transaction_id_from_event(record.value)
+                    result = score_via_api(client, api_url, api_key, record.value, transaction_id)
+                except InvalidEvent as error:
+                    source = f"{record.topic}:{record.partition}:{record.offset}"
+                    dead_letter_producer.send(
+                        dead_letter_topic,
+                        key=source.encode("utf-8"),
+                        value=record.value,
+                        headers=[("failure-reason", str(error).encode("ascii"))],
+                    ).get(timeout=10)
+                    logger.warning("Sent invalid event %s to %s (%s)", source, dead_letter_topic, error)
+                else:
+                    logger.info("Scored transaction %r (flagged=%s)", transaction_id, result.get("is_fraud"))
+
+                consumer.commit({partition: OffsetAndMetadata(record.offset + 1, "")})
 
 
 def run_consumer(
@@ -110,77 +135,54 @@ def run_consumer(
     api_url: str,
     api_key: str,
     group_id: str = "fraud-scoring-group",
+    dead_letter_topic: str | None = None,
 ) -> None:
-    logger.info("Starting consumer (broker: %s, topic: %s, api: %s)", broker, topic, api_url)
+    dead_letter_topic = dead_letter_topic or f"{topic}.dlq"
+    if topic == dead_letter_topic:
+        raise ValueError("The source and dead-letter topics must be different")
+
     consumer = create_kafka_consumer(broker, topic, group_id)
-    total = 0
-    frauds = 0
-
     try:
-        while _RUNNING:
-            try:
-                for message in consumer:
-                    if not _RUNNING:
-                        break
-
-                    transaction = message.value
-                    txn_id = transaction.get("transaction_id", "unknown")
-                    actual_label = transaction.get("actual_label")
-
-                    result = score_via_api(api_url, api_key, transaction)
-                    if result is None:
-                        continue
-
-                    total += 1
-                    anomaly_score = result.get("anomaly_score", 0.0)
-                    is_fraud = result.get("is_fraud", False)
-                    threshold = result.get("threshold_used", 0.0)
-
-                    if is_fraud:
-                        frauds += 1
-                        logger.warning(
-                            "[FRAUD] id=%s score=%.4f threshold=%.4e amount=$%.2f actual=%s",
-                            txn_id,
-                            anomaly_score,
-                            threshold,
-                            transaction.get("Amount", 0.0),
-                            actual_label,
-                        )
-                    else:
-                        logger.info(
-                            "[LEGIT] id=%s score=%.4f threshold=%.4e amount=$%.2f",
-                            txn_id,
-                            anomaly_score,
-                            threshold,
-                            transaction.get("Amount", 0.0),
-                        )
-
-            except Exception as loop_exc:
-                if not _RUNNING:
-                    break
-                logger.debug("Poll iteration completed: %s", loop_exc)
-
-        rate = (frauds / total * 100.0) if total > 0 else 0.0
-        logger.info("Consumer stopped. Processed %d messages (%d flagged fraud, %.2f%%)", total, frauds, rate)
+        dead_letter_producer = KafkaProducer(
+            bootstrap_servers=broker,
+            acks="all",
+            retries=3,
+            max_block_ms=10000,
+        )
+        try:
+            with requests.Session() as client:
+                consume_transactions(consumer, dead_letter_producer, dead_letter_topic, client, api_url, api_key)
+        finally:
+            dead_letter_producer.close(timeout=5)
     finally:
-        consumer.close()
+        consumer.close(autocommit=False)
 
 
-if __name__ == "__main__":
+def main() -> None:
+    logging.basicConfig(
+        level=os.getenv("LOG_LEVEL", "INFO"),
+        format="%(asctime)s [%(levelname)s] [consumer] %(message)s",
+    )
+    for stop_signal in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(stop_signal, lambda *_: STOP_REQUESTED.set())
+
     parser = argparse.ArgumentParser(description="Consume transactions from Kafka and score via API")
-    parser.add_argument("--broker", type=str, default=os.getenv("KAFKA_BROKER", "localhost:9092"))
-    parser.add_argument("--topic", type=str, default=os.getenv("KAFKA_TOPIC", "transactions"))
-    parser.add_argument("--api-url", type=str, default=os.getenv("API_URL", "http://localhost:8000"))
+    parser.add_argument("--broker", default=os.getenv("KAFKA_BROKER", "localhost:9092"))
+    parser.add_argument("--topic", default=os.getenv("KAFKA_TOPIC", "transactions"))
+    parser.add_argument("--dead-letter-topic", default=os.getenv("KAFKA_DEAD_LETTER_TOPIC"))
+    parser.add_argument("--api-url", default=os.getenv("API_URL", "http://localhost:8000"))
     parser.add_argument("--api-key", default=os.getenv("STREAM_API_KEY"), help="Defaults to STREAM_API_KEY")
-    parser.add_argument("--group-id", type=str, default=os.getenv("KAFKA_GROUP_ID", "fraud-scoring-group"))
-
+    parser.add_argument("--group-id", default=os.getenv("KAFKA_GROUP_ID", "fraud-scoring-group"))
     args = parser.parse_args()
     if not args.api_key or not args.api_key.strip():
         parser.error("set STREAM_API_KEY or supply --api-key")
-    run_consumer(
-        broker=args.broker,
-        topic=args.topic,
-        api_url=args.api_url,
-        api_key=args.api_key,
-        group_id=args.group_id,
-    )
+
+    try:
+        run_consumer(args.broker, args.topic, args.api_url, args.api_key, args.group_id, args.dead_letter_topic)
+    except InterruptedError:
+        if not STOP_REQUESTED.is_set():
+            raise
+
+
+if __name__ == "__main__":
+    main()

@@ -53,7 +53,7 @@ REST API and streaming pipeline that scores credit card transactions for fraud r
 
 1. **Producer (`streaming/producer.py`):** Reads the held-out test split (last 20% of `creditcard.csv` sorted by `Time`), assigns a unique UUID `transaction_id`, and publishes to Kafka.
 2. **Kafka Broker (`apache/kafka:3.7.0`):** Runs in KRaft mode (no Zookeeper).
-3. **Consumer (`streaming/consumer.py`):** Consumes messages and sends authenticated POST requests to the FastAPI `/score` endpoint with exponential backoff on connection errors.
+3. **Consumer (`streaming/consumer.py`):** Sends authenticated POST requests to `/score`, retries temporary failures, and commits offsets after scoring or dead-letter delivery succeeds.
 4. **FastAPI (`api/main.py`):** Loads the pre-trained model bundle once at startup, applies `StandardScaler` to `Time` and `Amount`, computes the anomaly score via Isolation Forest, writes to MySQL, and returns the prediction.
 5. **Persistence (`MySQL 8.0`):** Records each transaction in `scored_transactions` for auditability and metrics reporting.
 
@@ -334,6 +334,10 @@ python streaming/producer.py --broker localhost:9092 --topic transactions --dela
 ```bash
 STREAM_API_KEY='your-stream-key' python streaming/consumer.py --broker localhost:9092 --topic transactions --api-url http://localhost:8000
 ```
+
+Kafka events must be JSON objects with a stable `transaction_id`. The consumer retries connection errors, timeouts, `429`, and server errors. If retries run out or service authentication fails, the consumer exits and Kafka keeps the record available for the next run with the same group. Docker Compose restarts the worker.
+
+Malformed events and permanent scoring rejections go to `transactions.dlq` by default. Set `KAFKA_DEAD_LETTER_TOPIC` or pass `--dead-letter-topic` to override it. The dead-letter record keeps the original value, includes the reason in the `failure-reason` header, and uses `topic:partition:offset` as its key. If the worker stops after publishing and before committing, the dead-letter record may appear again with the same key.
 
 ---
 
