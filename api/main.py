@@ -7,10 +7,11 @@ from datetime import datetime, timezone
 from http import HTTPStatus
 from typing import Annotated, AsyncGenerator
 
-from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from redis.exceptions import RedisError
 from sqlalchemy.exc import InterfaceError, OperationalError, TimeoutError as DatabaseTimeoutError
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -20,8 +21,10 @@ from api.auth import ApiPrincipal, require_metrics_key, require_scoring_key
 from api.db import check_db_health, get_db, get_metrics_from_db, init_db
 from api.keys import router as keys_router
 from api.model_loader import init_model
+from api.rate_limits import ScoringLimiter, create_rate_limiter
 from api.schemas import ErrorResponse, HealthResponse, MetricsResponse, ScoringResponse, TransactionInput, ValidationIssue
 from api.scoring import score_once
+from api.usage import router as usage_router
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
@@ -43,7 +46,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     if not db_ok:
         logger.warning("Database unreachable at startup. Will retry on incoming requests.")
 
-    yield
+    limiter = create_rate_limiter()
+    app.state.rate_limiter = limiter
+    try:
+        yield
+    finally:
+        limiter.close()
 
 
 app = FastAPI(
@@ -54,6 +62,7 @@ app = FastAPI(
 )
 app.include_router(accounts_router)
 app.include_router(keys_router)
+app.include_router(usage_router)
 
 @app.middleware("http")
 async def add_request_headers(request: Request, call_next):
@@ -76,7 +85,7 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Request-ID", "X-Process-Time-Ms"],
+    expose_headers=["X-Request-ID", "X-Process-Time-Ms", "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset-After", "Retry-After"],
 )
 
 
@@ -119,25 +128,33 @@ async def handle_database_unavailable(request: Request, exc: Exception) -> JSONR
     return error_response(request, 503, "service_unavailable", "The database is temporarily unavailable.")
 
 
-def dependency_health(request: Request) -> HealthResponse:
+@app.exception_handler(RedisError)
+async def handle_rate_limit_store_unavailable(request: Request, exc: RedisError) -> JSONResponse:
+    logger.error("Quota store operation failed request_id=%s error=%s", request.state.request_id, type(exc).__name__)
+    return error_response(request, 503, "service_unavailable", "The quota store is temporarily unavailable.")
+
+
+def dependency_health(request: Request, limiter: ScoringLimiter) -> HealthResponse:
     model = getattr(request.app.state, "model_bundle", None)
     model_loaded = model is not None and model.is_loaded
     db_connected = check_db_health()
 
-    status_str = "healthy" if (model_loaded and db_connected) else "degraded"
+    redis_connected = limiter.is_available()
+    status_str = "healthy" if model_loaded and db_connected and redis_connected else "degraded"
 
     return HealthResponse(
         status=status_str,
         model_loaded=model_loaded,
         database="connected" if db_connected else "disconnected",
+        redis="connected" if redis_connected else "disconnected",
         timestamp=datetime.now(timezone.utc).isoformat(),
     )
 
 
 @app.get("/health", response_model=HealthResponse, tags=["Observability"])
-def health_check(request: Request) -> HealthResponse:
-    """Return model readiness and database connectivity status."""
-    return dependency_health(request)
+def health_check(request: Request, limiter: ScoringLimiter) -> HealthResponse:
+    """Return model, database, and Redis connectivity status."""
+    return dependency_health(request, limiter)
 
 
 @app.get(
@@ -146,9 +163,9 @@ def health_check(request: Request) -> HealthResponse:
     responses={503: {"model": ErrorResponse, "description": "A scoring dependency is unavailable"}},
     tags=["Observability"],
 )
-def readiness_check(request: Request) -> HealthResponse:
+def readiness_check(request: Request, limiter: ScoringLimiter) -> HealthResponse:
     """Report whether scoring dependencies are available."""
-    health = dependency_health(request)
+    health = dependency_health(request, limiter)
     if health.status != "healthy":
         raise HTTPException(status_code=503, detail="A scoring dependency is unavailable.")
     return health
@@ -163,6 +180,7 @@ def readiness_check(request: Request) -> HealthResponse:
         403: {"model": ErrorResponse},
         409: {"model": ErrorResponse},
         422: {"model": ErrorResponse},
+        429: {"model": ErrorResponse, "headers": {"Retry-After": {"schema": {"type": "integer"}}}},
         500: {"model": ErrorResponse},
         503: {"model": ErrorResponse},
     },
@@ -171,10 +189,21 @@ def readiness_check(request: Request) -> HealthResponse:
 def score_transaction(
     request: Request,
     transaction: TransactionInput,
+    response: Response,
     principal: Annotated[ApiPrincipal, Depends(require_scoring_key)],
+    limiter: ScoringLimiter,
     db: Session = Depends(get_db),
 ) -> ScoringResponse:
     """Score a transaction for fraud risk and persist the result."""
+    allowed, quota = limiter.acquire(principal)
+    quota_headers = quota.headers()
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Scoring rate limit exceeded.",
+            headers={**quota_headers, "Retry-After": str(max(1, quota.reset_after_seconds))},
+        )
+    response.headers.update(quota_headers)
     owner_id = principal.account_id if principal.account_id is not None else 0
     return score_once(db, owner_id, transaction, request.state.request_id)
 

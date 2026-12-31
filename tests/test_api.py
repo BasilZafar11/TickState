@@ -2,10 +2,12 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from threading import Barrier
+from unittest.mock import Mock
 from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
+from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
@@ -17,6 +19,7 @@ from api.accounts import SESSION_COOKIE
 from api.auth import key_digest
 from api.db import Base, DeveloperAccount, DeveloperApiKey, DeveloperSession, ScoredTransaction, get_db
 from api.model_loader import get_model, init_model
+from api.rate_limits import Quota
 
 TEST_DB_FILE = "test_fraud.db"
 TEST_DB_URL = f"sqlite:///{TEST_DB_FILE}"
@@ -51,13 +54,23 @@ def setup_test_environment():
 
 
 @pytest.fixture
-def client():
+def limiter(monkeypatch):
+    limiter = Mock()
+    limiter.is_available.return_value = True
+    limiter.acquire.return_value = (True, Quota(60, 59, 60))
+    limiter.window_seconds = 60
+    monkeypatch.setattr(api_main, "create_rate_limiter", lambda: limiter)
+    return limiter
+
+
+@pytest.fixture
+def client(limiter):
     with TestClient(app) as test_client:
         yield test_client
 
 
 @pytest.fixture
-def account_client():
+def account_client(limiter):
     with TestClient(app, base_url="https://testserver") as test_client:
         yield test_client
 
@@ -383,3 +396,46 @@ def test_scoring_identity_is_account_scoped_across_keys(account_client):
             ScoredTransaction.transaction_id == payload["transaction_id"],
         ))
     assert count == 3
+
+
+def test_rate_limit_headers_and_redis_failure(client, limiter, monkeypatch):
+    headers = {"X-API-Key": os.environ["STREAM_API_KEY"]}
+    model = get_model()
+    payload = {field: 0.0 for field in model.feature_cols}
+    admitted = client.post("/score", headers=headers, json=payload)
+    assert admitted.status_code == 200
+    assert admitted.headers["X-RateLimit-Remaining"] == "59"
+
+    limiter.acquire.return_value = (False, Quota(2, 0, 12))
+    limited = client.post("/score", headers=headers, json=payload)
+    assert limited.status_code == 429
+    assert limited.headers["Retry-After"] == "12"
+    assert limited.headers["X-RateLimit-Remaining"] == "0"
+    assert limited.json()["code"] == "too_many_requests"
+
+    limiter.acquire.side_effect = RedisConnectionError("Redis unavailable")
+    limiter.is_available.return_value = False
+    monkeypatch.setattr(api_main, "check_db_health", lambda: True)
+    assert client.post("/score", headers=headers, json=payload).status_code == 503
+    assert client.get("/ready").status_code == 503
+    assert client.get("/health").json()["redis"] == "disconnected"
+
+
+def test_usage_resolves_account_and_active_key(account_client, limiter):
+    assert account_client.get("/usage").status_code == 401
+    assert account_client.get("/auth/usage").status_code == 401
+    assert account_client.get("/usage", headers={"X-API-Key": os.environ["STREAM_API_KEY"]}).status_code == 403
+    credentials = {"email": "usage@example.com", "password": "a long test passphrase"}
+    account_id = account_client.post("/auth/register", json=credentials).json()["id"]
+    assert account_client.post("/auth/login", json=credentials).status_code == 200
+    issued = account_client.post("/auth/keys", json={"name": "Usage test key"}).json()
+    limiter.usage.return_value = (5, 1, [Quota(60, 55, 20)])
+
+    by_key = account_client.get("/usage", headers={"X-API-Key": issued["key"]})
+    by_account = account_client.get("/auth/usage")
+    assert by_key.status_code == by_account.status_code == 200
+    assert by_key.json() == by_account.json() == {
+        "total_requests": 6, "admitted_requests": 5, "rate_limited_requests": 1, "window_seconds": 60,
+        "keys": [{"key_id": issued["id"], "limit": 60, "remaining": 55, "reset_after_seconds": 20}],
+    }
+    assert all(call.args == (account_id, [issued["id"]]) for call in limiter.usage.call_args_list)

@@ -1,6 +1,6 @@
 # Real-Time Fraud Detection API
 
-REST API and streaming pipeline that scores credit card transactions for fraud risk in real-time. Built with FastAPI, Apache Kafka (KRaft mode), Scikit-learn (Isolation Forest with a supervised RandomForest baseline), MySQL 8.0, and Docker Compose.
+REST API and streaming pipeline that scores credit card transactions for fraud risk in real time. It uses FastAPI, Apache Kafka (KRaft mode), scikit-learn, MySQL 8.0, and Redis, with Docker Compose for local development.
 
 ---
 
@@ -170,7 +170,7 @@ Fraud Detection API/
    ```
    In PowerShell, use `Copy-Item .env.example .env`.
 
-2. **Build and start the stack.** The producer publishes four synthetic transactions and exits. The API, database, broker, and consumer stay up.
+2. **Build and start the stack.** The producer publishes four synthetic transactions and exits. The API, MySQL, Redis, Kafka, and consumer stay up.
    ```bash
    docker compose up --build -d
    docker compose logs -f consumer
@@ -208,6 +208,7 @@ To stream your own CSV, place it under `data/`, set `DATA_PATH` in `.env`, and r
 
 3. **Start the API with a local SQLite database.**
    ```bash
+   docker compose up -d redis
    DATABASE_URL=sqlite:///./fraud_local.db API_KEY=local-dev-key python -m uvicorn api.main:app --reload
    ```
    In PowerShell, set `$env:DATABASE_URL = 'sqlite:///./fraud_local.db'` and `$env:API_KEY = 'local-dev-key'` before running `python -m uvicorn api.main:app --reload`.
@@ -277,7 +278,7 @@ curl -X POST "http://localhost:8000/score" \
 ```
 
 #### `GET /health`
-Verifies model presence in memory and live database connectivity via `SELECT 1`.
+Checks model availability, database connectivity, and Redis connectivity.
 
 **Response (`200 OK`):**
 ```json
@@ -285,13 +286,14 @@ Verifies model presence in memory and live database connectivity via `SELECT 1`.
   "status": "healthy",
   "model_loaded": true,
   "database": "connected",
+  "redis": "connected",
   "timestamp": "2026-08-28T09:30:15.128456+00:00"
 }
 ```
 
 #### `GET /ready`
 
-Returns the same health payload with HTTP `200` when the model and database are available. If either dependency is unavailable, it returns `503` with `service_unavailable`. Docker Compose uses this endpoint to check whether the API can accept scoring requests. Use `/health` for the per-dependency status.
+Returns the same health payload with HTTP `200` when the model, database, and Redis are available. If a dependency is unavailable, it returns `503` with `service_unavailable`. Docker Compose uses this endpoint to check whether the API can accept scoring requests. Use `/health` for the per-dependency status.
 
 #### `GET /metrics`
 Returns aggregate counters from MySQL.
@@ -306,6 +308,12 @@ Returns aggregate counters from MySQL.
 }
 ```
 
+#### Scoring quotas and usage
+
+Each developer key can send 60 scoring requests per 60-second window by default. Kafka uses its own quota of 600. Change the limits with `RATE_LIMIT_REQUESTS`, `STREAM_RATE_LIMIT_REQUESTS`, and `RATE_LIMIT_WINDOW_SECONDS`. A key's window begins with its first request. Successful scoring responses and `429` responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset-After`. A `429` also includes `Retry-After` in seconds.
+
+`GET /usage` accepts a developer API key and returns its remaining quota alongside account-wide usage totals. `GET /auth/usage` uses the browser session and includes quotas for all active keys on that account. The totals count requests admitted or blocked by the limiter, including retried scoring requests. Redis stores these counters, and scoring returns `503` if Redis is unavailable.
+
 #### Error responses
 
 API responses include `X-Request-ID` and `X-Process-Time-Ms`. Errors include a stable `code`, a `message`, and the matching `request_id`. Validation errors also list the affected fields under `issues`.
@@ -316,6 +324,7 @@ API responses include `X-Request-ID` and `X-Process-Time-Ms`. Errors include a s
 | `403` | `forbidden` | The credential lacks access to the endpoint. |
 | `409` | `conflict` | This account already used the transaction ID with a different payload. |
 | `422` | `validation_error` | The request body or one of its fields is invalid. |
+| `429` | `too_many_requests` | The scoring key exhausted its current quota. |
 | `500` | `internal_server_error` | An unexpected server error occurred. |
 | `503` | `service_unavailable` | A dependency required by the request is unavailable. |
 
@@ -344,7 +353,7 @@ Malformed events and permanent scoring rejections go to `transactions.dlq` by de
 ## Limitations & Future Work
 
 1. **Concept & Adversarial Drift:** The model artifact is currently static in memory. In production, this requires tracking drift against delayed chargeback labels and triggering automated retraining pipelines.
-2. **Rate Limiting:** Authentication uses static API keys without rate-limiting. Production deployment would add Redis token-bucket rate-limiting (`slowapi` or API Gateway) to mitigate scraping/abuse.
+2. **Rate Limiting:** Per-key fixed windows allow bursts across a window boundary. Usage totals count admitted and rate-limited scoring requests.
 3. **Kafka Partitioning:** Uses a single partition on a single broker. Scaling out consumer throughput requires partitioning by `card_id` or `user_id` to preserve per-account transaction ordering.
 4. **Database Throughput:** MySQL row-level writes per request are simple but unsuitable for high-throughput payment volumes (>20k TPS). A production setup would use a distributed write store (Cassandra, ClickHouse, or TimescaleDB) or buffer writes asynchronously through a Kafka sink connector.
 5. **Feature Store:** Scoring uses point-in-time features without streaming aggregates (e.g. rolling transaction velocity or velocity by merchant category). Integrating Feast or Hopsworks would enable dynamic historical features.
