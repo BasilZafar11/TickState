@@ -64,6 +64,7 @@ services:
       - "127.0.0.1:8000:8000"
     environment:
       API_KEY: ${API_KEY:?Set API_KEY in .env}
+      STREAM_API_KEY: ${STREAM_API_KEY:?Set STREAM_API_KEY in .env}
       MYSQL_HOST: mysql
       MYSQL_PORT: 3306
       MYSQL_USER: ${MYSQL_USER:-fraud_user}
@@ -93,7 +94,7 @@ services:
     command: ["python", "streaming/consumer.py"]
     environment:
       API_URL: http://api:8000
-      API_KEY: ${API_KEY:?Set API_KEY in .env}
+      STREAM_API_KEY: ${STREAM_API_KEY:?Set STREAM_API_KEY in .env}
       KAFKA_BROKER: kafka:29092
       KAFKA_TOPIC: ${KAFKA_TOPIC:-transactions}
       KAFKA_GROUP_ID: ${KAFKA_GROUP_ID:-fraud-scoring-group}

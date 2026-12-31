@@ -171,10 +171,12 @@ if __name__ == "__main__":
     parser.add_argument("--broker", type=str, default=os.getenv("KAFKA_BROKER", "localhost:9092"))
     parser.add_argument("--topic", type=str, default=os.getenv("KAFKA_TOPIC", "transactions"))
     parser.add_argument("--api-url", type=str, default=os.getenv("API_URL", "http://localhost:8000"))
-    parser.add_argument("--api-key", type=str, default=os.getenv("API_KEY", "fraud-secret-key-prod-2026"))
+    parser.add_argument("--api-key", default=os.getenv("STREAM_API_KEY"), help="Defaults to STREAM_API_KEY")
     parser.add_argument("--group-id", type=str, default=os.getenv("KAFKA_GROUP_ID", "fraud-scoring-group"))
 
     args = parser.parse_args()
+    if not args.api_key or not args.api_key.strip():
+        parser.error("set STREAM_API_KEY or supply --api-key")
     run_consumer(
         broker=args.broker,
         topic=args.topic,

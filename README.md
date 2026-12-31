@@ -164,7 +164,7 @@ Fraud Detection API/
 
 ### Running with Docker Compose
 
-1. **Create `.env` from the local development template.** If you already have an `.env`, set `DATA_PATH=data/demo_transactions.csv` to run the bundled demo.
+1. **Create `.env` from the local development template.** If you already have an `.env`, add `STREAM_API_KEY` with its own value and set `DATA_PATH=data/demo_transactions.csv` to run the bundled demo.
    ```bash
    cp .env.example .env
    ```
@@ -219,10 +219,7 @@ To stream your own CSV, place it under `data/`, set `DATA_PATH` in `.env`, and r
 Interactive OpenAPI documentation is served at `http://localhost:8000/docs`.
 
 ### Authentication
-`/score` and `/metrics` require an `X-API-Key` header matching the `API_KEY` environment variable:
-```http
-X-API-Key: fraud-secret-key-prod-2026
-```
+Send a developer key in the `X-API-Key` header to call `/score` from your backend. Set `STREAM_API_KEY` for the Kafka consumer and `API_KEY` for the operator endpoint `/metrics`. These two service credentials need distinct values. Keep all three types of keys in server-side configuration.
 
 Developer accounts use a separate browser session. Account routes accept the following requests.
 
@@ -232,6 +229,9 @@ Developer accounts use a separate browser session. Account routes accept the fol
 | `POST /auth/login` | JSON with `email` and `password` | `200` with the account profile and an HTTP-only session cookie. |
 | `GET /auth/me` | Session cookie | `200` with the signed-in account profile, or `401` when the session is missing or expired. |
 | `POST /auth/logout` | Session cookie | `204` after revoking the session and clearing the cookie. |
+| `POST /auth/keys` | Session cookie and JSON with `name` | `201` with key metadata and the full key. Copy the key at creation. |
+| `GET /auth/keys` | Session cookie | `200` with your key names, prefixes, and activity timestamps. |
+| `DELETE /auth/keys/{key_id}` | Session cookie | `204` after revocation. Scoring requests with that key subsequently return `401`. |
 
 You can try the account flow in Swagger UI at `/docs`. Serve browser clients through the API's public origin and use HTTPS for deployed instances. The session expires after eight hours. Local HTTP sessions work on `localhost` and loopback addresses.
 
@@ -246,7 +246,7 @@ Scores a transaction and records the output in MySQL.
 ```bash
 curl -X POST "http://localhost:8000/score" \
   -H "Content-Type: application/json" \
-  -H "X-API-Key: fraud-secret-key-prod-2026" \
+  -H "X-API-Key: $FRAUD_API_KEY" \
   -d '{
     "Time": 406.0,
     "V1": -2.3122, "V2": 1.9519, "V3": -1.6098, "V4": 3.9979,
@@ -309,6 +309,7 @@ API responses include `X-Request-ID` and `X-Process-Time-Ms`. Errors include a s
 | Status | Code | When it applies |
 |---|---|---|
 | `401` | `unauthorized` | The API key is missing or invalid. |
+| `403` | `forbidden` | The credential lacks access to the endpoint. |
 | `422` | `validation_error` | The request body or one of its fields is invalid. |
 | `500` | `internal_server_error` | An unexpected server error occurred. |
 | `503` | `service_unavailable` | A dependency required by the request is unavailable. |
@@ -326,7 +327,7 @@ python streaming/producer.py --broker localhost:9092 --topic transactions --dela
 
 ### Consumer
 ```bash
-python streaming/consumer.py --broker localhost:9092 --topic transactions --api-url http://localhost:8000
+STREAM_API_KEY='your-stream-key' python streaming/consumer.py --broker localhost:9092 --topic transactions --api-url http://localhost:8000
 ```
 
 ---

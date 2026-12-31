@@ -11,7 +11,8 @@ from sqlalchemy.orm import sessionmaker
 import api.main as api_main
 from api.main import app
 from api.accounts import SESSION_COOKIE
-from api.db import Base, DeveloperAccount, DeveloperSession, get_db
+from api.auth import key_digest
+from api.db import Base, DeveloperAccount, DeveloperApiKey, DeveloperSession, get_db
 from api.model_loader import get_model, init_model
 
 TEST_DB_FILE = "test_fraud.db"
@@ -31,6 +32,7 @@ def override_get_db():
 @pytest.fixture(scope="session", autouse=True)
 def setup_test_environment():
     os.environ["API_KEY"] = "test-secret-key-12345"
+    os.environ["STREAM_API_KEY"] = "test-stream-key-67890"
     os.environ["MODEL_PATH"] = "model/isolation_forest.pkl"
     Base.metadata.drop_all(bind=test_engine)
     Base.metadata.create_all(bind=test_engine)
@@ -120,7 +122,7 @@ def test_score_endpoint_success(client):
 
     response = client.post(
         "/score",
-        headers={"X-API-Key": "test-secret-key-12345"},
+        headers={"X-API-Key": os.environ["STREAM_API_KEY"]},
         json=sample_payload,
     )
     assert response.status_code == 200
@@ -154,7 +156,7 @@ def test_metrics_endpoint(client):
 def test_invalid_score_fields(client, field, value):
     payload = {col: 0.0 for col in get_model().feature_cols}
     payload[field] = value
-    response = client.post("/score", json=payload, headers={"X-API-Key": os.environ["API_KEY"]})
+    response = client.post("/score", json=payload, headers={"X-API-Key": os.environ["STREAM_API_KEY"]})
 
     assert response.status_code == 422
     body = response.json()
@@ -192,7 +194,7 @@ def test_score_errors_do_not_expose_internal_details(client, monkeypatch, except
 
     monkeypatch.setattr(api_main, "save_scored_transaction", fail_to_save)
     payload = {col: 0.0 for col in get_model().feature_cols}
-    response = client.post("/score", json=payload, headers={"X-API-Key": os.environ["API_KEY"]})
+    response = client.post("/score", json=payload, headers={"X-API-Key": os.environ["STREAM_API_KEY"]})
 
     assert response.status_code == status_code
     assert response.json()["code"] == code
@@ -251,3 +253,56 @@ def test_expired_account_session_is_rejected(account_client):
         session.expires_at = datetime(2000, 1, 1)
         db.commit()
     assert account_client.get("/auth/me").status_code == 401
+
+
+def test_developer_key_lifecycle_and_scope(account_client):
+    credentials = {"email": "key-owner@example.com", "password": "a long test passphrase"}
+    assert account_client.get("/auth/keys").status_code == 401
+    assert account_client.post("/auth/register", json=credentials).status_code == 201
+    assert account_client.post("/auth/login", json=credentials).status_code == 200
+    assert account_client.post("/auth/keys", json={"name": "   "}).status_code == 422
+
+    created = account_client.post("/auth/keys", json={"name": " Billing backend "})
+    assert created.status_code == 201
+    assert created.headers["Cache-Control"] == "no-store"
+    key_data = created.json()
+    key = key_data.pop("key")
+    key_id = key_data["id"]
+    assert key.startswith(key_data["prefix"])
+    assert key_data["name"] == "Billing backend"
+    assert key_data["scope"] == "score"
+    assert key_data["last_used_at"] is None
+    assert account_client.get("/auth/keys").json() == [key_data]
+
+    with TestingSessionLocal() as db:
+        assert db.get(DeveloperApiKey, key_id).token_digest == key_digest(key)
+
+    headers = {"X-API-Key": key}
+    payload = {col: 0.0 for col in get_model().feature_cols}
+    assert account_client.post("/score", json=payload, headers=headers).status_code == 200
+    assert account_client.get("/metrics", headers=headers).status_code == 403
+    assert account_client.get("/auth/keys").json()[0]["last_used_at"] is not None
+
+    assert account_client.post("/auth/logout").status_code == 204
+    assert account_client.get("/auth/keys", headers=headers).status_code == 401
+    assert account_client.post("/score", json=payload, headers=headers).status_code == 200
+
+    other = {**credentials, "email": "other-key-owner@example.com"}
+    assert account_client.post("/auth/register", json=other).status_code == 201
+    assert account_client.post("/auth/login", json=other).status_code == 200
+    assert account_client.get("/auth/keys").json() == []
+    assert account_client.delete(f"/auth/keys/{key_id}").status_code == 404
+
+    assert account_client.post("/auth/login", json=credentials).status_code == 200
+    assert account_client.delete(f"/auth/keys/{key_id}").status_code == 204
+    revoked = account_client.get("/auth/keys").json()[0]
+    assert revoked["revoked_at"] is not None
+    assert account_client.delete(f"/auth/keys/{key_id}").status_code == 204
+    assert account_client.get("/auth/keys").json()[0] == revoked
+    assert account_client.post("/score", json=payload, headers=headers).status_code == 401
+
+
+def test_operator_and_stream_credentials_have_distinct_scopes(client):
+    payload = {col: 0.0 for col in get_model().feature_cols}
+    assert client.post("/score", json=payload, headers={"X-API-Key": os.environ["API_KEY"]}).status_code == 403
+    assert client.get("/metrics", headers={"X-API-Key": os.environ["STREAM_API_KEY"]}).status_code == 403

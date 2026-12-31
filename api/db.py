@@ -40,6 +40,19 @@ class DeveloperSession(Base):
     expires_at = Column(DateTime, nullable=False)
 
 
+class DeveloperApiKey(Base):
+    __tablename__ = "developer_api_keys"
+
+    id = Column(Integer, primary_key=True)
+    account_id = Column(Integer, ForeignKey("developer_accounts.id", ondelete="CASCADE"), nullable=False, index=True)
+    name = Column(String(80), nullable=False)
+    token_digest = Column(String(64), nullable=False, unique=True)
+    prefix = Column(String(12), nullable=False)
+    created_at = Column(DateTime, nullable=False)
+    last_used_at = Column(DateTime)
+    revoked_at = Column(DateTime)
+
+
 class ScoredTransaction(Base):
     __tablename__ = "scored_transactions"
 

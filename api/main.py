@@ -16,8 +16,9 @@ from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from api.accounts import router as accounts_router
-from api.auth import verify_api_key
+from api.auth import require_metrics_key, require_scoring_key
 from api.db import check_db_health, get_db, get_metrics_from_db, init_db, save_scored_transaction
+from api.keys import router as keys_router
 from api.model_loader import get_model, init_model
 from api.schemas import ErrorResponse, HealthResponse, MetricsResponse, ScoringResponse, TransactionInput, ValidationIssue
 
@@ -51,6 +52,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.include_router(accounts_router)
+app.include_router(keys_router)
 
 @app.middleware("http")
 async def add_request_headers(request: Request, call_next):
@@ -155,9 +157,10 @@ def readiness_check(request: Request) -> HealthResponse:
     "/score",
     response_model=ScoringResponse,
     status_code=status.HTTP_200_OK,
-    dependencies=[Depends(verify_api_key)],
+    dependencies=[Depends(require_scoring_key)],
     responses={
         401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
         422: {"model": ErrorResponse},
         500: {"model": ErrorResponse},
         503: {"model": ErrorResponse},
@@ -210,8 +213,8 @@ async def score_transaction(
 @app.get(
     "/metrics",
     response_model=MetricsResponse,
-    dependencies=[Depends(verify_api_key)],
-    responses={401: {"model": ErrorResponse}, 500: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
+    dependencies=[Depends(require_metrics_key)],
+    responses={401: {"model": ErrorResponse}, 403: {"model": ErrorResponse}, 500: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
     tags=["Observability"],
 )
 async def get_metrics(db: Session = Depends(get_db)) -> MetricsResponse:
