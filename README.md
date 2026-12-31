@@ -242,6 +242,10 @@ You can try the account flow in Swagger UI at `/docs`. Serve browser clients thr
 #### `POST /score`
 Scores a transaction and records the output in MySQL.
 
+Supply a stable `transaction_id` when your backend may retry a request. Resending the same validated payload returns the original score, threshold, and timestamp. Reusing that ID with a different payload returns `409`. The ID is scoped to the developer account across all its keys, with a separate scope for Kafka. If you omit the ID, the server generates one for that request.
+
+Existing scores stay in the database and in aggregate metrics. Replay protection applies to scores created after this update because earlier rows lack the request fingerprint and threshold.
+
 **Request:**
 ```bash
 curl -X POST "http://localhost:8000/score" \
@@ -310,6 +314,7 @@ API responses include `X-Request-ID` and `X-Process-Time-Ms`. Errors include a s
 |---|---|---|
 | `401` | `unauthorized` | The API key is missing or invalid. |
 | `403` | `forbidden` | The credential lacks access to the endpoint. |
+| `409` | `conflict` | This account already used the transaction ID with a different payload. |
 | `422` | `validation_error` | The request body or one of its fields is invalid. |
 | `500` | `internal_server_error` | An unexpected server error occurred. |
 | `503` | `service_unavailable` | A dependency required by the request is unavailable. |

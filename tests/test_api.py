@@ -1,18 +1,21 @@
 import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from threading import Barrier
 from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, func, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
 import api.main as api_main
+import api.scoring as scoring
 from api.main import app
 from api.accounts import SESSION_COOKIE
 from api.auth import key_digest
-from api.db import Base, DeveloperAccount, DeveloperApiKey, DeveloperSession, get_db
+from api.db import Base, DeveloperAccount, DeveloperApiKey, DeveloperSession, ScoredTransaction, get_db
 from api.model_loader import get_model, init_model
 
 TEST_DB_FILE = "test_fraud.db"
@@ -192,7 +195,7 @@ def test_score_errors_do_not_expose_internal_details(client, monkeypatch, except
     def fail_to_save(**kwargs):
         raise exception
 
-    monkeypatch.setattr(api_main, "save_scored_transaction", fail_to_save)
+    monkeypatch.setattr(scoring, "save_scored_transaction", fail_to_save)
     payload = {col: 0.0 for col in get_model().feature_cols}
     response = client.post("/score", json=payload, headers={"X-API-Key": os.environ["STREAM_API_KEY"]})
 
@@ -306,3 +309,77 @@ def test_operator_and_stream_credentials_have_distinct_scopes(client):
     payload = {col: 0.0 for col in get_model().feature_cols}
     assert client.post("/score", json=payload, headers={"X-API-Key": os.environ["API_KEY"]}).status_code == 403
     assert client.get("/metrics", headers={"X-API-Key": os.environ["STREAM_API_KEY"]}).status_code == 403
+
+
+def test_scoring_replays_original_result_and_rejects_changed_payload(client, monkeypatch):
+    headers = {"X-API-Key": os.environ["STREAM_API_KEY"]}
+    payload = {col: 0.0 for col in get_model().feature_cols}
+    payload["transaction_id"] = "retry-test"
+    first = client.post("/score", headers=headers, json=payload)
+    assert first.status_code == 200
+
+    def unexpected_model_call():
+        pytest.fail("Retries should use the stored result")
+
+    monkeypatch.setattr(scoring, "get_model", unexpected_model_call)
+    retry = client.post("/score", headers=headers, json={**payload, "actual_label": None})
+    assert retry.status_code == 200
+    assert retry.json() == first.json()
+    conflict = client.post("/score", headers=headers, json={**payload, "Amount": 1})
+    assert conflict.status_code == 409
+    assert conflict.json()["code"] == "conflict"
+
+
+def test_concurrent_scoring_retries_store_one_result(client, monkeypatch):
+    model = get_model()
+    original_score = model.score_transaction
+    infer_together = Barrier(2, timeout=10)
+
+    def score_concurrently(payload):
+        infer_together.wait()
+        return original_score(payload)
+
+    monkeypatch.setattr(model, "score_transaction", score_concurrently)
+    headers = {"X-API-Key": os.environ["STREAM_API_KEY"]}
+    payload = {col: 0.0 for col in model.feature_cols}
+    payload["transaction_id"] = "concurrent-retry-test"
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        requests = [workers.submit(client.post, "/score", headers=headers, json=payload) for _ in range(2)]
+        first, second = [request.result(timeout=15) for request in requests]
+    assert first.status_code == second.status_code == 200
+    assert first.json() == second.json()
+    with TestingSessionLocal() as db:
+        count = db.scalar(select(func.count()).select_from(ScoredTransaction).where(
+            ScoredTransaction.transaction_id == payload["transaction_id"],
+        ))
+    assert count == 1
+
+
+def test_scoring_identity_is_account_scoped_across_keys(account_client):
+    payload = {col: 0.0 for col in get_model().feature_cols}
+    payload["transaction_id"] = "account-retry-test"
+    credentials = {"email": "retry-owner@example.com", "password": "a long test passphrase"}
+    assert account_client.post("/auth/register", json=credentials).status_code == 201
+    assert account_client.post("/auth/login", json=credentials).status_code == 200
+
+    first_key = account_client.post("/auth/keys", json={"name": "First key"}).json()["key"]
+    rotated_key = account_client.post("/auth/keys", json={"name": "Rotated key"}).json()["key"]
+    first = account_client.post("/score", headers={"X-API-Key": first_key}, json=payload)
+    retry = account_client.post("/score", headers={"X-API-Key": rotated_key}, json=payload)
+    assert first.status_code == retry.status_code == 200
+    assert retry.json() == first.json()
+
+    other = {**credentials, "email": "other-retry-owner@example.com"}
+    assert account_client.post("/auth/register", json=other).status_code == 201
+    assert account_client.post("/auth/login", json=other).status_code == 200
+    other_key = account_client.post("/auth/keys", json={"name": "Other account"}).json()["key"]
+    changed = {**payload, "Amount": 1}
+    assert account_client.post("/score", headers={"X-API-Key": other_key}, json=changed).status_code == 200
+    assert account_client.post("/score", headers={"X-API-Key": os.environ["STREAM_API_KEY"]}, json=changed).status_code == 200
+
+    with TestingSessionLocal() as db:
+        count = db.scalar(select(func.count()).select_from(ScoredTransaction).where(
+            ScoredTransaction.transaction_id == payload["transaction_id"],
+        ))
+    assert count == 3

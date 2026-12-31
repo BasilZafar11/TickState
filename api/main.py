@@ -5,7 +5,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from http import HTTPStatus
-from typing import AsyncGenerator
+from typing import Annotated, AsyncGenerator
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
@@ -16,11 +16,12 @@ from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from api.accounts import router as accounts_router
-from api.auth import require_metrics_key, require_scoring_key
-from api.db import check_db_health, get_db, get_metrics_from_db, init_db, save_scored_transaction
+from api.auth import ApiPrincipal, require_metrics_key, require_scoring_key
+from api.db import check_db_health, get_db, get_metrics_from_db, init_db
 from api.keys import router as keys_router
-from api.model_loader import get_model, init_model
+from api.model_loader import init_model
 from api.schemas import ErrorResponse, HealthResponse, MetricsResponse, ScoringResponse, TransactionInput, ValidationIssue
+from api.scoring import score_once
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
@@ -157,57 +158,25 @@ def readiness_check(request: Request) -> HealthResponse:
     "/score",
     response_model=ScoringResponse,
     status_code=status.HTTP_200_OK,
-    dependencies=[Depends(require_scoring_key)],
     responses={
         401: {"model": ErrorResponse},
         403: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
         422: {"model": ErrorResponse},
         500: {"model": ErrorResponse},
         503: {"model": ErrorResponse},
     },
     tags=["Inference"],
 )
-async def score_transaction(
+def score_transaction(
     request: Request,
     transaction: TransactionInput,
+    principal: Annotated[ApiPrincipal, Depends(require_scoring_key)],
     db: Session = Depends(get_db),
 ) -> ScoringResponse:
     """Score a transaction for fraud risk and persist the result."""
-    txn_id = transaction.transaction_id or str(uuid.uuid4())
-    scored_time = datetime.now(timezone.utc)
-
-    model = get_model()
-    score_result = model.score_transaction(transaction.model_dump())
-
-    anomaly_score = score_result["anomaly_score"]
-    is_fraud = score_result["is_fraud"]
-    threshold_used = score_result["threshold_used"]
-
-    save_scored_transaction(
-        db=db,
-        transaction_id=txn_id,
-        anomaly_score=anomaly_score,
-        is_fraud_predicted=is_fraud,
-        actual_label=transaction.actual_label,
-        scored_at=scored_time,
-    )
-
-    logger.info(
-        "request_id=%s txn_id=%s score=%.4f is_fraud=%s threshold=%.4e",
-        request.state.request_id,
-        txn_id,
-        anomaly_score,
-        is_fraud,
-        threshold_used,
-    )
-
-    return ScoringResponse(
-        transaction_id=txn_id,
-        anomaly_score=anomaly_score,
-        is_fraud=is_fraud,
-        threshold_used=threshold_used,
-        scored_at=scored_time.isoformat(),
-    )
+    owner_id = principal.account_id if principal.account_id is not None else 0
+    return score_once(db, owner_id, transaction, request.state.request_id)
 
 
 @app.get(

@@ -12,3 +12,13 @@ CREATE TABLE IF NOT EXISTS scored_transactions (
     INDEX idx_is_fraud_predicted (is_fraud_predicted),
     INDEX idx_scored_at (scored_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS scoring_requests (
+    owner_id INT NOT NULL,
+    transaction_key VARBINARY(256) NOT NULL,
+    payload_digest VARCHAR(64) NOT NULL,
+    threshold_used DOUBLE NOT NULL,
+    score_id BIGINT NOT NULL UNIQUE,
+    PRIMARY KEY (owner_id, transaction_key),
+    FOREIGN KEY (score_id) REFERENCES scored_transactions(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

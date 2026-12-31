@@ -10,14 +10,15 @@ from sqlalchemy import (
     ForeignKey,
     BigInteger,
     Integer,
+    LargeBinary,
     String,
     create_engine,
     func,
     text,
 )
-from sqlalchemy.dialects.mysql import VARCHAR
+from sqlalchemy.dialects.mysql import VARBINARY, VARCHAR
 from sqlalchemy.engine import URL
-from sqlalchemy.orm import declarative_base, sessionmaker, Session
+from sqlalchemy.orm import declarative_base, relationship, sessionmaker, Session
 
 logger = logging.getLogger("fraud_api.db")
 
@@ -72,6 +73,18 @@ class ScoredTransaction(Base):
             "actual_label": self.actual_label,
             "scored_at": self.scored_at.isoformat() if self.scored_at else None,
         }
+
+
+class ScoringRequest(Base):
+    __tablename__ = "scoring_requests"
+
+    # Developer account IDs are positive. Zero identifies the streaming service.
+    owner_id = Column(Integer, primary_key=True, autoincrement=False)
+    transaction_key = Column(LargeBinary(256).with_variant(VARBINARY(256), "mysql"), primary_key=True)
+    payload_digest = Column(String(64), nullable=False)
+    threshold_used = Column(Double, nullable=False)
+    score_id = Column(BigInteger, ForeignKey("scored_transactions.id"), nullable=False, unique=True)
+    score = relationship(ScoredTransaction, lazy="joined")
 
 
 def get_database_url() -> str:
@@ -148,12 +161,15 @@ def check_db_health(custom_engine=None) -> bool:
 
 def save_scored_transaction(
     db: Session,
+    owner_id: int,
     transaction_id: str,
+    payload_digest: str,
     anomaly_score: float,
     is_fraud_predicted: bool,
+    threshold_used: float,
     actual_label: Optional[int] = None,
     scored_at: Optional[datetime] = None,
-) -> ScoredTransaction:
+) -> ScoringRequest:
     record = ScoredTransaction(
         transaction_id=transaction_id,
         anomaly_score=anomaly_score,
@@ -161,10 +177,16 @@ def save_scored_transaction(
         actual_label=actual_label,
         scored_at=scored_at or datetime.now(timezone.utc),
     )
-    db.add(record)
+    scoring_request = ScoringRequest(
+        owner_id=owner_id,
+        transaction_key=transaction_id.encode("utf-8"),
+        payload_digest=payload_digest,
+        threshold_used=threshold_used,
+        score=record,
+    )
+    db.add(scoring_request)
     db.commit()
-    db.refresh(record)
-    return record
+    return scoring_request
 
 
 def get_metrics_from_db(db: Session) -> Dict[str, Any]:
