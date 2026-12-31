@@ -332,6 +332,21 @@ Scoring requires finite numeric features, nonnegative `Time` and `Amount`, and a
 
 ---
 
+## Command-line client
+
+Install `fraudctl` from the project root with `python -m pip install .`. Run the API locally or set `FRAUD_API_URL` to the API base URL you want to use. Register, sign in, and create a developer key from `/docs`. Copy the key into `FRAUD_API_KEY` in your shell.
+
+```bash
+export FRAUD_API_KEY='your-developer-key'
+fraudctl sample > transaction.json
+fraudctl score --file transaction.json
+fraudctl usage
+```
+
+In PowerShell, use `$env:FRAUD_API_KEY = 'your-developer-key'` and `fraudctl sample | Set-Content -Encoding utf8 transaction.json`. The `score` and `usage` commands are the same in both shells. Run `fraudctl --api-url https://api.example.com usage` to override the URL for one command.
+
+Commands write JSON to standard output. API errors go to standard error with a nonzero exit status, the request ID when available, and the retry delay for `429` responses. Use `fraudctl score --file -` to read JSON from standard input. Keep the generated file to retry a transaction with its original ID.
+
 ## Standalone Streaming CLI
 
 ### Producer
