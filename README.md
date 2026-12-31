@@ -215,7 +215,7 @@ To stream your own CSV, place it under `data/`, set `DATA_PATH` in `.env`, and r
 
 ### Developer portal
 
-With the Compose stack running, open [the developer portal](http://localhost:8080/). Register, sign in, and open **API reference** from your workspace. The portal and its API requests share one origin so the account session cookie works in the browser.
+With the Compose stack running, open [the developer portal](http://localhost:8080/). Register, sign in, then open **API keys** to create and copy a scoring key. The list shows each key’s prefix, status, and activity dates. Select **Revoke** to disable a key. The portal and its API requests share one origin so the account session cookie works in the browser.
 
 For frontend development, start the API on port `8000` and run these commands with Node.js 20.19+ on the 20.x line, or Node.js 22.12+.
 
@@ -348,7 +348,7 @@ Scoring requires finite numeric features, nonnegative `Time` and `Amount`, and a
 
 ## Command-line client
 
-Install `fraudctl` from the project root with `python -m pip install .`. Run the API locally or set `FRAUD_API_URL` to the API base URL you want to use. Register, sign in, and create a developer key from `/docs`. Copy the key into `FRAUD_API_KEY` in your shell.
+Install `fraudctl` from the project root with `python -m pip install .`. Run the API locally or set `FRAUD_API_URL` to the API base URL you want to use. Sign in to the developer portal and create a key under **API keys**. Copy the key into `FRAUD_API_KEY` in your shell.
 
 ```bash
 export FRAUD_API_KEY='your-developer-key'

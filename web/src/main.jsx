@@ -1,11 +1,13 @@
-import { StrictMode, useEffect, useState } from 'react';
+import { StrictMode, useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import '@fontsource-variable/manrope';
 import { request } from './api';
 import { AuthPage, FormError } from './auth-page';
 import { Brand } from './brand';
+import { KeysPage } from './keys-page';
 import { Overview } from './overview';
+import { Workspace } from './workspace';
 import './styles.css';
 
 function App() {
@@ -15,6 +17,7 @@ function App() {
   const [retry, setRetry] = useState(0);
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState(null);
+  const clearSession = useCallback(() => setSession({ checking: false, account: null, error: null }), []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -43,7 +46,7 @@ function App() {
     setSignOutError(null);
     try {
       await request('/auth/logout', { method: 'POST' });
-      setSession({ checking: false, account: null, error: null });
+      clearSession();
       navigate('/login', { replace: true });
     } catch (error) {
       setSignOutError(error);
@@ -60,7 +63,10 @@ function App() {
     <Routes>
       <Route path="/login" element={session.account ? <Navigate to="/overview" replace /> : <AuthPage key="login" onSubmit={signIn} registeredEmail={location.state?.registeredEmail} />} />
       <Route path="/register" element={session.account ? <Navigate to="/overview" replace /> : <AuthPage key="register" register onSubmit={register} />} />
-      <Route path="/overview" element={session.account ? <Overview account={session.account} onSignOut={signOut} pending={signingOut} error={signOutError} /> : <Navigate to="/login" replace />} />
+      <Route element={session.account ? <Workspace account={session.account} onSignOut={signOut} pending={signingOut} error={signOutError} /> : <Navigate to="/login" replace />}>
+        <Route path="/overview" element={<Overview />} />
+        <Route path="/keys" element={<KeysPage onSessionExpired={clearSession} />} />
+      </Route>
       <Route path="*" element={<Navigate to={session.account ? '/overview' : '/login'} replace />} />
     </Routes>
   );
