@@ -1,5 +1,5 @@
-import { Boxes, KeyRound, LayoutDashboard, LogOut } from 'lucide-react';
-import { Link, NavLink, Outlet } from 'react-router-dom';
+import { ChartNoAxesColumnIncreasing, FlaskConical, KeyRound, LayoutDashboard, LogOut } from 'lucide-react';
+import { NavLink, Outlet } from 'react-router-dom';
 import { FormError } from './auth-page';
 import { Brand, DocsLink } from './brand';
 
@@ -12,7 +12,8 @@ export function Workspace({ account, onSignOut, pending, error }) {
         <nav aria-label="Workspace">
           <NavLink to="/overview"><LayoutDashboard size={18} aria-hidden="true" /> Overview</NavLink>
           <NavLink to="/keys"><KeyRound size={18} aria-hidden="true" /> API keys</NavLink>
-          <Link to="/overview#integration"><Boxes size={18} aria-hidden="true" /> Integration</Link>
+          <NavLink to="/playground"><FlaskConical size={18} aria-hidden="true" /> Playground</NavLink>
+          <NavLink to="/account-usage"><ChartNoAxesColumnIncreasing size={18} aria-hidden="true" /> Usage</NavLink>
           <DocsLink />
         </nav>
         <div className="sidebar-account">

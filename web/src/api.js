@@ -1,19 +1,23 @@
 export class ApiError extends Error {
-  constructor(message, status, requestId) {
+  constructor(message, status, requestId, retryAfter) {
     super(message);
     this.status = status;
     this.requestId = requestId;
+    this.retryAfter = retryAfter;
   }
 }
 
-export async function request(path, { method = 'GET', body, signal } = {}) {
+export async function request(path, { method = 'GET', body, signal, apiKey } = {}) {
+  const headers = new Headers();
+  if (body !== undefined) headers.set('Content-Type', 'application/json');
   let response;
   try {
+    if (apiKey) headers.set('X-API-Key', apiKey);
     response = await fetch(`/api${path}`, {
       method,
-      credentials: 'same-origin',
-      headers: body ? { 'Content-Type': 'application/json' } : undefined,
-      body: body ? JSON.stringify(body) : undefined,
+      credentials: apiKey ? 'omit' : 'same-origin',
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
       signal,
     });
   } catch (error) {
@@ -29,5 +33,6 @@ export async function request(path, { method = 'GET', body, signal } = {}) {
     data?.issues?.[0]?.message || data?.message || 'TickState could not complete the request. Try again.',
     response.status,
     response.headers.get('X-Request-ID'),
+    response.headers.get('Retry-After'),
   );
 }

@@ -5,7 +5,7 @@ import { Brand, DocsLink, ScoreIllustration } from './brand';
 
 export function FormError({ error }) {
   if (!error) return null;
-  return <div className="form-error" role="alert">{error.message}{error.requestId && <small>Request ID {error.requestId}</small>}</div>;
+  return <div className="form-error" role="alert">{error.message}{error.retryAfter && <small>Retry after {error.retryAfter} seconds.</small>}{error.requestId && <small>Request ID {error.requestId}</small>}</div>;
 }
 
 export function AuthPage({ register, onSubmit, registeredEmail }) {

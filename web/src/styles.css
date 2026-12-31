@@ -151,6 +151,52 @@ h1 { font-size: clamp(2.4rem, 4.1vw, 3.85rem); line-height: 1.08; }
 .dialog-actions .danger { height: 40px; background: #a62932; border: 0; border-radius: 7px; color: white; padding: 0 14px; font-weight: 800; }
 .dialog-actions .danger:hover:not(:disabled) { background: #85242b; }
 
+.portal-panel { min-width: 0; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: clamp(17px, 2.5vw, 27px); }
+.portal-panel h2 { font-size: 1.35rem; line-height: 1.2; }
+.panel-description { color: var(--muted); font-size: .87rem; line-height: 1.6; margin-top: 8px; }
+.panel-description a, .scoring-form .field-hint a { color: var(--blue); font-weight: 800; text-underline-offset: 3px; }
+.playground-grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 16px; align-items: start; margin-top: 28px; }
+.scoring-form label { display: block; font-size: .85rem; font-weight: 800; }
+.scoring-form h2 { margin-bottom: 20px; }
+.scoring-form input, .scoring-form textarea { width: 100%; border: 1px solid #c4cfdf; border-radius: 7px; background: #fff; color: var(--ink); }
+.scoring-form input { margin-top: 7px; padding: 9px 11px; height: 43px; }
+.scoring-form textarea { font: .85rem/1.65 ui-monospace, Consolas, monospace; padding: 10px 12px; resize: vertical; min-height: 160px; }
+.scoring-form textarea:focus-visible { outline: 3px solid #527bf4; outline-offset: 3px; }
+.scoring-form .field-hint { font-size: .78rem; margin-top: 5px; }
+.editor-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 7px; margin: 19px 0 8px; }
+.editor-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.editor-actions .secondary { font-size: .74rem; padding: 7px 9px; }
+.scoring-form .form-error { margin-top: 10px; }
+.score-result dl { display: grid; gap: 10px; margin: 15px 0; }
+.score-result dl div { border-top: 1px solid var(--line); padding-top: 10px; }
+.score-result dt { font-size: .75rem; color: var(--muted); }
+.score-result dd { font-size: .88rem; margin: 4px 0 0; overflow-wrap: anywhere; }
+.score-status { display: inline-block; color: #1d6447; background: #e6f4ec; padding: 5px 9px; border-radius: 5px; font-size: .78rem; font-weight: 850; margin-top: 13px; }
+.score-status.flagged { color: #694800; background: #fff1d1; }
+.examples { margin-top: 18px; }
+.example-toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin: 16px 0 10px; }
+.example-languages { display: flex; gap: 4px; }
+.example-languages button { border: 0; border-radius: 5px; background: transparent; color: var(--muted); padding: 7px 9px; font-size: .8rem; font-weight: 800; }
+.example-languages button:hover, .example-languages button[aria-pressed='true'] { background: #e9efff; color: var(--blue); }
+.example-code pre { font-size: .81rem; }
+.usage-refresh { flex: none; }
+.usage-message { margin-top: 18px; }
+.usage-totals { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 28px 0 16px; }
+.usage-totals dt { color: var(--muted); font-weight: 750; font-size: .83rem; }
+.usage-totals dd { font-size: clamp(1.7rem, 4vw, 2.55rem); margin: 4px 0 0; font-weight: 850; letter-spacing: -.05em; overflow-wrap: anywhere; }
+.usage-quota-heading, .usage-key-heading { display: flex; align-items: start; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.usage-updated { color: var(--muted); font-size: .76rem; }
+.usage-key-list { list-style: none; margin: 15px 0 0; padding: 0; }
+.usage-key-list li { padding: 13px 0; border-top: 1px solid var(--line); }
+.usage-key-list li:last-child { padding-bottom: 0; }
+.usage-key-heading { font-size: .87rem; color: var(--muted); }
+.usage-key-heading > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.usage-key-heading strong { color: var(--ink); margin-right: 8px; }
+.usage-key-heading code { font-size: .75rem; }
+.usage-key-list progress { width: 100%; height: 9px; display: block; margin: 11px 0 0; accent-color: var(--blue); }
+
+@media (max-width: 980px) { .playground-grid { grid-template-columns: 1fr; } }
+
 @media (max-width: 960px) {
   .key-table, .key-table tbody { display: block; }
   .key-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -185,4 +231,7 @@ h1 { font-size: clamp(2.4rem, 4.1vw, 3.85rem); line-height: 1.08; }
   .workspace-content { padding-top: 35px; }
   .keys-heading { align-items: start; flex-direction: column; gap: 4px; }
   .key-dialog { padding: 21px; }
+  .usage-refresh { margin-top: 8px; }
+  .usage-totals { gap: 6px; }
+  .usage-totals .portal-panel { padding: 11px; }
 }

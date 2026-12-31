@@ -217,6 +217,8 @@ To stream your own CSV, place it under `data/`, set `DATA_PATH` in `.env`, and r
 
 With the Compose stack running, open [the developer portal](http://localhost:8080/). Register, sign in, then open **API keys** to create and copy a scoring key. The list shows each key’s prefix, status, and activity dates. Select **Revoke** to disable a key. The portal and its API requests share one origin so the account session cookie works in the browser.
 
+In **Playground**, paste a developer key, score the sample transaction, and inspect its flag, score, and threshold. Download the transaction JSON to use with the cURL, Python, or Node.js examples. Open **Usage** to see account totals and remaining quota for each active key. Refresh after scoring to see the latest counts.
+
 For frontend development, start the API on port `8000` and run these commands with Node.js 20.19+ on the 20.x line, or Node.js 22.12+.
 
 ```bash

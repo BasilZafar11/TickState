@@ -1,13 +1,7 @@
-import { useEffect } from 'react';
-import { ArrowRight, ArrowUpRight, BookOpen, KeyRound, Terminal } from 'lucide-react';
-import { Link, useLocation } from 'react-router-dom';
+import { ArrowRight, ArrowUpRight, BookOpen, FlaskConical, KeyRound, Terminal } from 'lucide-react';
+import { Link } from 'react-router-dom';
 
 export function Overview() {
-  const { hash } = useLocation();
-  useEffect(() => {
-    if (hash === '#integration') document.getElementById('integration')?.scrollIntoView();
-  }, [hash]);
-
   return (
     <>
       <h1>Overview</h1>
@@ -19,6 +13,7 @@ export function Overview() {
       <section className="integration" id="integration" aria-labelledby="integration-title">
         <h2 id="integration-title">Integration</h2>
         <div className="integration-list">
+          <Link to="/playground"><span className="integration-icon"><FlaskConical size={20} aria-hidden="true" /></span><span><strong>Scoring playground</strong><small>Score a sample and copy a backend example.</small></span><ArrowRight size={19} aria-hidden="true" /></Link>
           <a href="/docs#/Inference" target="_blank" rel="noreferrer"><span className="integration-icon"><BookOpen size={20} aria-hidden="true" /></span><span><strong>Scoring API</strong><small>View the request schema and response codes.</small></span><ArrowUpRight size={19} aria-hidden="true" /></a>
           <a href="https://github.com/BasilZafar11/TickState#command-line-client" target="_blank" rel="noreferrer"><span className="integration-icon"><Terminal size={20} aria-hidden="true" /></span><span><strong>Command-line client</strong><small>Install fraudctl and use your developer key.</small></span><ArrowUpRight size={19} aria-hidden="true" /></a>
         </div>

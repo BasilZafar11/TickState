@@ -7,6 +7,8 @@ import { AuthPage, FormError } from './auth-page';
 import { Brand } from './brand';
 import { KeysPage } from './keys-page';
 import { Overview } from './overview';
+import { Playground } from './playground';
+import { UsagePage } from './usage-page';
 import { Workspace } from './workspace';
 import './styles.css';
 
@@ -66,6 +68,8 @@ function App() {
       <Route element={session.account ? <Workspace account={session.account} onSignOut={signOut} pending={signingOut} error={signOutError} /> : <Navigate to="/login" replace />}>
         <Route path="/overview" element={<Overview />} />
         <Route path="/keys" element={<KeysPage onSessionExpired={clearSession} />} />
+        <Route path="/playground" element={<Playground />} />
+        <Route path="/account-usage" element={<UsagePage onSessionExpired={clearSession} />} />
       </Route>
       <Route path="*" element={<Navigate to={session.account ? '/overview' : '/login'} replace />} />
     </Routes>
