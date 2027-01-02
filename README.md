@@ -189,6 +189,22 @@ Fraud Detection API/
 
 To stream your own CSV, place it under `data/`, set `DATA_PATH` in `.env`, and rebuild the producer. The internal Kafka address is `kafka:29092`. Host tools connect to `localhost:9092`.
 
+### Verify the developer workflow
+
+[GitHub Actions](https://github.com/BasilZafar11/TickState/actions/workflows/ci.yml) runs the Python suite, builds the React portal, and tests the developer flow through the portal’s Nginx proxy. The smoke test uses real MySQL and Redis to check registration, key issuance, CLI scoring, duplicate-safe retries, rate limits, usage, and revocation.
+
+Run the same check with a disposable Compose project. Stop the regular development stack first if it occupies the test ports.
+
+```bash
+python -m pip install .
+export RATE_LIMIT_REQUESTS=3 RATE_LIMIT_WINDOW_SECONDS=180
+docker compose --project-name tickstate-smoke --env-file .env.example up --build --wait web
+python tests/smoke_developer_workflow.py
+docker compose --project-name tickstate-smoke --env-file .env.example down --volumes
+```
+
+In PowerShell, set `$env:RATE_LIMIT_REQUESTS = '3'` and `$env:RATE_LIMIT_WINDOW_SECONDS = '180'` in place of the `export` line. The last command removes only the smoke project’s containers and data volumes.
+
 ---
 
 ### Running Locally

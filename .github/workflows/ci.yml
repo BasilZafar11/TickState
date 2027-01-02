@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend and CLI tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      DATABASE_URL: sqlite://
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            pyproject.toml
+      - run: python -m pip install -r requirements.txt .
+      - run: python -m pytest tests -q
+      - run: fraudctl --help
+
+  frontend:
+    name: Portal build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run build
+
+  developer-smoke:
+    name: Developer workflow smoke test
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      COMPOSE_PROJECT_NAME: tickstate-smoke
+      RATE_LIMIT_REQUESTS: '3'
+      RATE_LIMIT_WINDOW_SECONDS: '180'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: python -m pip install .
+      - name: Start MySQL, Redis, API, and portal
+        run: docker compose --env-file .env.example up --build --wait --wait-timeout 180 web
+      - name: Verify the developer workflow through the portal proxy
+        run: python tests/smoke_developer_workflow.py --url http://127.0.0.1:8080
+      - name: Show service logs on failure
+        if: failure()
+        run: docker compose --env-file .env.example logs --no-color --tail 120
+      - name: Remove the smoke-test stack
+        if: always()
+        run: docker compose --env-file .env.example down --volumes
